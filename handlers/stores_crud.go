@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"strconv"
@@ -22,7 +23,7 @@ func HandleStores(w http.ResponseWriter, r *http.Request) {
 
 	query := r.URL.Query().Get("q")
 
-	stores, err := helpers.FetchStoresList(token, helpers.ListOpts{
+	stores, err := helpers.FetchStoresListContext(r.Context(), token, helpers.ListOpts{
 		Page:    0,
 		PerPage: 10000,
 		Query:   query,
@@ -59,7 +60,7 @@ func HandleAddStore(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	branches, _ := helpers.FetchBranches(token)
+	branches, _ := helpers.FetchBranchesContext(r.Context(), token)
 	// Optional ?branch_id=N preselect — used by the ZATCA "add store" deep-link.
 	selectedBranch := 0
 	if b := r.URL.Query().Get("branch_id"); b != "" {
@@ -73,8 +74,8 @@ func HandleAddStore(w http.ResponseWriter, r *http.Request) {
 }
 
 // findStoreByID fetches all stores (cached) and returns the one matching the given ID.
-func findStoreByID(token string, id string) (models.Store, bool) {
-	stores, err := helpers.FetchStores(token)
+func findStoreByID(ctx context.Context, token string, id string) (models.Store, bool) {
+	stores, err := helpers.FetchStoresContext(ctx, token)
 	if err != nil {
 		return models.Store{}, false
 	}
@@ -100,7 +101,7 @@ func HandleStoreDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	store, found := findStoreByID(token, id)
+	store, found := findStoreByID(r.Context(), token, id)
 	if !found {
 		store = models.Store{ID: helpers.ParseIntValue(id), Name: "مخزن #" + id}
 	}
@@ -122,16 +123,16 @@ func HandleEditStore(w http.ResponseWriter, r *http.Request) {
 	}
 
 	idInt, _ := strconv.Atoi(id)
-	store, err := helpers.FetchStoreByID(token, idInt)
+	store, err := helpers.FetchStoreByIDContext(r.Context(), token, idInt)
 	if err != nil || store.ID == 0 {
 		// Fallback to list lookup so the page still renders
-		if s, found := findStoreByID(token, id); found {
+		if s, found := findStoreByID(r.Context(), token, id); found {
 			store = s
 		} else {
 			store = models.Store{ID: idInt}
 		}
 	}
-	branches, _ := helpers.FetchBranches(token)
+	branches, _ := helpers.FetchBranchesContext(r.Context(), token)
 	selectedBranch := 0
 	if store.BranchID != nil {
 		selectedBranch = *store.BranchID
@@ -168,7 +169,7 @@ func HandleCreateStore(w http.ResponseWriter, r *http.Request) {
 
 	payload := buildStorePayload(r)
 	jsonPayload, _ := json.Marshal(payload)
-	req, _ := http.NewRequest("POST", config.BackendDomain+"/api/v2/store", bytes.NewBuffer(jsonPayload))
+	req, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, config.BackendDomain+"/api/v2/store", bytes.NewBuffer(jsonPayload))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := helpers.DoAuthedRequest(req, token)
 	if err != nil {
@@ -207,7 +208,7 @@ func HandleUpdateStore(w http.ResponseWriter, r *http.Request) {
 
 	payload := buildStorePayload(r)
 	jsonPayload, _ := json.Marshal(payload)
-	req, _ := http.NewRequest("PUT", config.BackendDomain+"/api/v2/store/"+id, bytes.NewBuffer(jsonPayload))
+	req, _ := http.NewRequestWithContext(r.Context(), http.MethodPut, config.BackendDomain+"/api/v2/store/"+id, bytes.NewBuffer(jsonPayload))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := helpers.DoAuthedRequest(req, token)
 	if err != nil {
@@ -234,7 +235,7 @@ func HandleDeleteStore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	req, _ := http.NewRequest("DELETE", config.BackendDomain+"/api/v2/store/"+id, nil)
+	req, _ := http.NewRequestWithContext(r.Context(), http.MethodDelete, config.BackendDomain+"/api/v2/store/"+id, nil)
 	resp, err := helpers.DoAuthedRequest(req, token)
 	if err != nil {
 		helpers.WriteErrorResponse(w, http.StatusInternalServerError, nil, "")

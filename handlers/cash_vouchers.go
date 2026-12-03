@@ -35,7 +35,7 @@ func HandleCashVouchers(w http.ResponseWriter, r *http.Request) {
 		perPage = 10
 	}
 
-	vouchers, err := helpers.FetchCashVouchersWithTyped(token, 1, 10000, query, voucherType, typed)
+	vouchers, err := helpers.FetchCashVouchersWithTypedContext(r.Context(), token, 1, 10000, query, voucherType, typed)
 	if err != nil {
 		log.Printf("[CASH VOUCHERS] Fetch error: %v", err)
 		helpers.WriteErrorResponse(w, http.StatusInternalServerError, nil, "")
@@ -105,8 +105,8 @@ func HandleAddCashVoucher(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	stores, _ := helpers.FetchStores(token)
-	suppliers, _ := helpers.FetchSuppliers(token)
+	stores, _ := helpers.FetchStoresContext(r.Context(), token)
+	suppliers, _ := helpers.FetchSuppliersContext(r.Context(), token)
 
 	defaultStoreID := 0
 	if len(stores) > 0 {
@@ -139,7 +139,7 @@ func HandleCreateCashVoucher(w http.ResponseWriter, r *http.Request) {
 	jsonPayload, _ := json.Marshal(payload)
 	log.Printf("[CREATE CASH VOUCHER] Payload: %s", string(jsonPayload))
 
-	req, _ := http.NewRequest("POST", config.BackendDomain+"/api/v2/cash_voucher", bytes.NewBuffer(jsonPayload))
+	req, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, config.BackendDomain+"/api/v2/cash_voucher", bytes.NewBuffer(jsonPayload))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := helpers.DoAuthedRequest(req, token)
 	if err != nil {
@@ -169,7 +169,7 @@ func HandleGetCashVoucher(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	raw, err := helpers.FetchCashVoucherDetail(token, id)
+	raw, err := helpers.FetchCashVoucherDetailContext(r.Context(), token, id)
 	if err != nil {
 		log.Printf("[CASH VOUCHER DETAIL] Fetch error for ID %s: %v", id, err)
 		helpers.WriteErrorResponse(w, http.StatusNotFound, nil, resources.L("cash_voucher.not_found"))
@@ -177,7 +177,7 @@ func HandleGetCashVoucher(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Resolve store name
-	stores, _ := helpers.FetchStores(token)
+	stores, _ := helpers.FetchStoresContext(r.Context(), token)
 	storeName := ""
 	storeID := 0
 	if v, ok := raw["store_id"]; ok {
@@ -226,31 +226,31 @@ func HandleGetCashVoucher(w http.ResponseWriter, r *http.Request) {
 	amount := helpers.SafeFloat(raw["amount"])
 
 	helpers.Render(w, r, "cash-voucher-detail", map[string]interface{}{
-		"title":                resources.L("cash_voucher.detail_title"),
-		"voucher":              raw,
-		"id":                   id,
-		"voucher_number":       int(helpers.SafeFloat(raw["voucher_number"])),
-		"voucher_type":         voucherType,
-		"type_label":           typeLabel,
-		"date":                 dateStr,
-		"amount":               fmt.Sprintf("%.2f", amount),
-		"payment_method":       paymentMethod,
-		"method_label":         methodLabel,
-		"state":                state,
-		"status":               statusLabel,
-		"status_class":         statusClass,
-		"recipient_type":       recipientType,
-		"recipient_type_label": recipientTypeLabel,
-		"recipient_name":       raw["recipient_name"],
-		"reference_type":       raw["reference_type"],
-		"reference_id":         raw["reference_id"],
-		"description":          raw["description"],
-		"note":                 raw["note"],
-		"bank_name":            raw["bank_name"],
-		"bank_account":         raw["bank_account"],
+		"title":                 resources.L("cash_voucher.detail_title"),
+		"voucher":               raw,
+		"id":                    id,
+		"voucher_number":        int(helpers.SafeFloat(raw["voucher_number"])),
+		"voucher_type":          voucherType,
+		"type_label":            typeLabel,
+		"date":                  dateStr,
+		"amount":                fmt.Sprintf("%.2f", amount),
+		"payment_method":        paymentMethod,
+		"method_label":          methodLabel,
+		"state":                 state,
+		"status":                statusLabel,
+		"status_class":          statusClass,
+		"recipient_type":        recipientType,
+		"recipient_type_label":  recipientTypeLabel,
+		"recipient_name":        raw["recipient_name"],
+		"reference_type":        raw["reference_type"],
+		"reference_id":          raw["reference_id"],
+		"description":           raw["description"],
+		"note":                  raw["note"],
+		"bank_name":             raw["bank_name"],
+		"bank_account":          raw["bank_account"],
 		"transaction_reference": raw["transaction_reference"],
-		"store_name":           storeName,
-		"store_id":             storeID,
+		"store_name":            storeName,
+		"store_id":              storeID,
 	})
 }
 
@@ -264,7 +264,7 @@ func HandleEditCashVoucher(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	raw, err := helpers.FetchCashVoucherDetail(token, id)
+	raw, err := helpers.FetchCashVoucherDetailContext(r.Context(), token, id)
 	if err != nil {
 		helpers.WriteErrorResponse(w, http.StatusNotFound, nil, resources.L("cash_voucher.not_found"))
 		return
@@ -277,8 +277,8 @@ func HandleEditCashVoucher(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	stores, _ := helpers.FetchStores(token)
-	suppliers, _ := helpers.FetchSuppliers(token)
+	stores, _ := helpers.FetchStoresContext(r.Context(), token)
+	suppliers, _ := helpers.FetchSuppliersContext(r.Context(), token)
 
 	// Format date for input field
 	dateStr := ""
@@ -318,7 +318,7 @@ func HandleUpdateCashVoucher(w http.ResponseWriter, r *http.Request) {
 	jsonPayload, _ := json.Marshal(payload)
 	log.Printf("[UPDATE CASH VOUCHER] ID=%s Payload: %s", id, string(jsonPayload))
 
-	req, _ := http.NewRequest("PUT", config.BackendDomain+"/api/v2/cash_voucher/"+id, bytes.NewBuffer(jsonPayload))
+	req, _ := http.NewRequestWithContext(r.Context(), http.MethodPut, config.BackendDomain+"/api/v2/cash_voucher/"+id, bytes.NewBuffer(jsonPayload))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := helpers.DoAuthedRequest(req, token)
 	if err != nil {
@@ -348,7 +348,7 @@ func HandleDeleteCashVoucher(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	req, _ := http.NewRequest("DELETE", config.BackendDomain+"/api/v2/cash_voucher/"+id, nil)
+	req, _ := http.NewRequestWithContext(r.Context(), http.MethodDelete, config.BackendDomain+"/api/v2/cash_voucher/"+id, nil)
 	resp, err := helpers.DoAuthedRequest(req, token)
 	if err != nil {
 		helpers.WriteErrorResponse(w, http.StatusInternalServerError, nil, "")
@@ -377,7 +377,7 @@ func HandleApproveCashVoucher(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := helpers.ApproveCashVoucher(token, id); err != nil {
+	if err := helpers.ApproveCashVoucherContext(r.Context(), token, id); err != nil {
 		log.Printf("[APPROVE CASH VOUCHER] Error: %v", err)
 		helpers.WriteErrorResponse(w, http.StatusBadRequest, nil, resources.L("cash_voucher.approve_error"))
 		return
@@ -397,7 +397,7 @@ func HandlePostCashVoucher(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := helpers.PostCashVoucher(token, id); err != nil {
+	if err := helpers.PostCashVoucherContext(r.Context(), token, id); err != nil {
 		log.Printf("[POST CASH VOUCHER] Error: %v", err)
 		helpers.WriteErrorResponse(w, http.StatusBadRequest, nil, resources.L("cash_voucher.post_error"))
 		return

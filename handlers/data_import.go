@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/csv"
 	"encoding/json"
@@ -130,11 +131,11 @@ func HandleDataImportExecute(w http.ResponseWriter, r *http.Request) {
 
 	switch req.Type {
 	case "bills":
-		importBills(w, token, req)
+		importBills(r.Context(), w, token, req)
 	case "purchase_bills":
-		importPurchaseBills(w, token, req)
+		importPurchaseBills(r.Context(), w, token, req)
 	case "products":
-		importProducts(w, token, req)
+		importProducts(r.Context(), w, token, req)
 	default:
 		writeJSON(w, http.StatusBadRequest, importResult{Error: "نوع الاستيراد غير معروف: " + req.Type})
 	}
@@ -142,7 +143,7 @@ func HandleDataImportExecute(w http.ResponseWriter, r *http.Request) {
 
 // ── Bill import ─────────────────────────────────────────────────
 
-func importBills(w http.ResponseWriter, token string, req importRequest) {
+func importBills(ctx context.Context, w http.ResponseWriter, token string, req importRequest) {
 	// The request was decoded from JSON, so it encodes again. The same rows and mapping give the same batch key.
 	content, _ := json.Marshal(req)
 	batchKey := importBatchKey(content)
@@ -271,7 +272,7 @@ func importBills(w http.ResponseWriter, token string, req importRequest) {
 				continue
 			}
 			bp := buildBillPayload(grp)
-			ok, errMsg := submitBill(token, bp, batchKey, i+1)
+			ok, errMsg := submitBill(ctx, token, bp, batchKey, i+1)
 			results = append(results, billResult{Row: i + 1, OK: ok, Error: errMsg})
 			if ok {
 				successCount++
@@ -289,7 +290,7 @@ func importBills(w http.ResponseWriter, token string, req importRequest) {
 			}
 			rowNum++
 			bp := buildBillPayload([]billRow{br})
-			ok, errMsg := submitBill(token, bp, batchKey, rowNum)
+			ok, errMsg := submitBill(ctx, token, bp, batchKey, rowNum)
 			results = append(results, billResult{Row: rowNum, OK: ok, Error: errMsg})
 			if ok {
 				successCount++
@@ -308,12 +309,15 @@ func importBills(w http.ResponseWriter, token string, req importRequest) {
 	})
 }
 
-func submitBill(token string, bp models.BillPayload, batchKey string, num int) (bool, string) {
+func submitBill(ctx context.Context, token string, bp models.BillPayload, batchKey string, num int) (bool, string) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	bp.PosID, bp.BillRequestID = importSaleIdentity(batchKey, num)
 	jsonPayload, _ := json.Marshal(bp)
 	log.Printf("[DATA IMPORT] Bill %d payload: %s", num, string(jsonPayload))
 
-	apiReq, _ := http.NewRequest("POST", config.BackendDomain+"/api/v2/bill", bytes.NewBuffer(jsonPayload))
+	apiReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, config.BackendDomain+"/api/v2/bill", bytes.NewBuffer(jsonPayload))
 	apiReq.Header.Set("Content-Type", "application/json")
 
 	resp, err := helpers.DoAuthedRequest(apiReq, token)
@@ -332,7 +336,10 @@ func submitBill(token string, bp models.BillPayload, batchKey string, num int) (
 
 // ── Purchase bill import ────────────────────────────────────────
 
-func importPurchaseBills(w http.ResponseWriter, token string, req importRequest) {
+func importPurchaseBills(ctx context.Context, w http.ResponseWriter, token string, req importRequest) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	var results []billResult
 	successCount := 0
 	failCount := 0
@@ -415,7 +422,7 @@ func importPurchaseBills(w http.ResponseWriter, token string, req importRequest)
 		jsonPayload, _ := json.Marshal(payload)
 		log.Printf("[DATA IMPORT] PurchaseBill %d payload: %s", i+1, string(jsonPayload))
 
-		apiReq, _ := http.NewRequest("POST", config.BackendDomain+"/api/v2/purchase_bill", bytes.NewBuffer(jsonPayload))
+		apiReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, config.BackendDomain+"/api/v2/purchase_bill", bytes.NewBuffer(jsonPayload))
 		apiReq.Header.Set("Content-Type", "application/json")
 
 		resp, err := helpers.DoAuthedRequest(apiReq, token)
@@ -448,7 +455,10 @@ func importPurchaseBills(w http.ResponseWriter, token string, req importRequest)
 
 // ── Product import ──────────────────────────────────────────────
 
-func importProducts(w http.ResponseWriter, token string, req importRequest) {
+func importProducts(ctx context.Context, w http.ResponseWriter, token string, req importRequest) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	// Collect all products then submit as one batch
 	type prodRow struct {
 		price       int
@@ -500,7 +510,7 @@ func importProducts(w http.ResponseWriter, token string, req importRequest) {
 	jsonPayload, _ := json.Marshal(payload)
 	log.Printf("[DATA IMPORT] Products payload (%d items): %s", len(products), truncate(string(jsonPayload), 500))
 
-	apiReq, _ := http.NewRequest("POST", config.BackendDomain+"/api/v2/product", bytes.NewBuffer(jsonPayload))
+	apiReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, config.BackendDomain+"/api/v2/product", bytes.NewBuffer(jsonPayload))
 	apiReq.Header.Set("Content-Type", "application/json")
 
 	resp, err := helpers.DoAuthedRequest(apiReq, token)

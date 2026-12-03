@@ -30,4 +30,4 @@ jobs:
           go-version-file: go.mod
           cache: true
       - name: Run go test
-        run: go test ./handlers/... ./helpers/... ./config/... ./middleware/... ./models/... -count=1 -short
+        run: go test ./handlers/... ./helpers/... ./config/... ./middleware/... ./models/... ./observability/... -count=1 -short

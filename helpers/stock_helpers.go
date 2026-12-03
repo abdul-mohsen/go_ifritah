@@ -2,6 +2,7 @@ package helpers
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -14,10 +15,18 @@ import (
 
 // SubmitStockAdjustment sends a stock adjustment to the backend.
 func SubmitStockAdjustment(token string, adj models.StockAdjustRequest) error {
+	return SubmitStockAdjustmentContext(context.Background(), token, adj)
+}
+
+// SubmitStockAdjustmentContext sends a stock adjustment propagating ctx.
+func SubmitStockAdjustmentContext(ctx context.Context, token string, adj models.StockAdjustRequest) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	payload, _ := json.Marshal(adj)
 	log.Printf("🔵 [API REQUEST] POST %s/api/v2/stock/adjust | payload: %s", config.BackendDomain, string(payload))
 
-	req, _ := http.NewRequest("POST", config.BackendDomain+"/api/v2/stock/adjust", bytes.NewBuffer(payload))
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, config.BackendDomain+"/api/v2/stock/adjust", bytes.NewBuffer(payload))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := DoAuthedRequest(req, token)
 	if err != nil {
@@ -34,9 +43,17 @@ func SubmitStockAdjustment(token string, adj models.StockAdjustRequest) error {
 
 // FetchStockMovements fetches stock movement history for a product.
 func FetchStockMovements(token string, productID string) ([]models.StockMovement, error) {
+	return FetchStockMovementsContext(context.Background(), token, productID)
+}
+
+// FetchStockMovementsContext fetches stock movement history propagating ctx.
+func FetchStockMovementsContext(ctx context.Context, token string, productID string) ([]models.StockMovement, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	log.Printf("🔵 [API REQUEST] GET %s/api/v2/stock/movements/%s", config.BackendDomain, productID)
 
-	req, _ := http.NewRequest("GET", config.BackendDomain+"/api/v2/stock/movements/"+productID, nil)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, config.BackendDomain+"/api/v2/stock/movements/"+productID, nil)
 	resp, err := DoAuthedRequest(req, token)
 	if err != nil {
 		return nil, err
@@ -70,10 +87,18 @@ func FetchStockMovements(token string, productID string) ([]models.StockMovement
 
 // CheckStockAvailability checks stock for invoice items.
 func CheckStockAvailability(token string, items []models.StockCheckItem) (models.StockCheckResponse, error) {
+	return CheckStockAvailabilityContext(context.Background(), token, items)
+}
+
+// CheckStockAvailabilityContext checks stock availability propagating ctx.
+func CheckStockAvailabilityContext(ctx context.Context, token string, items []models.StockCheckItem) (models.StockCheckResponse, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	payload, _ := json.Marshal(map[string]interface{}{"items": items})
 	log.Printf("🔵 [API REQUEST] POST %s/api/v2/stock/check", config.BackendDomain)
 
-	req, _ := http.NewRequest("POST", config.BackendDomain+"/api/v2/stock/check", bytes.NewBuffer(payload))
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, config.BackendDomain+"/api/v2/stock/check", bytes.NewBuffer(payload))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := DoAuthedRequest(req, token)
 	if err != nil {
@@ -90,9 +115,17 @@ func CheckStockAvailability(token string, items []models.StockCheckItem) (models
 
 // FetchStockEnforcement fetches the current stock enforcement mode.
 func FetchStockEnforcement(token string) (string, error) {
+	return FetchStockEnforcementContext(context.Background(), token)
+}
+
+// FetchStockEnforcementContext fetches stock enforcement mode propagating ctx.
+func FetchStockEnforcementContext(ctx context.Context, token string) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	log.Printf("🔵 [API REQUEST] GET %s/api/v2/stock/enforcement", config.BackendDomain)
 
-	req, _ := http.NewRequest("GET", config.BackendDomain+"/api/v2/stock/enforcement", nil)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, config.BackendDomain+"/api/v2/stock/enforcement", nil)
 	resp, err := DoAuthedRequest(req, token)
 	if err != nil {
 		return models.StockEnforcementDisable, err

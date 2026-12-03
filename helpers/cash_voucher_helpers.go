@@ -2,6 +2,7 @@ package helpers
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -17,12 +18,25 @@ import (
 // FetchCashVouchers fetches cash vouchers from backend with pagination,
 // search and type filter. Sort is FE-only (BE returns canonical order).
 func FetchCashVouchers(token string, page, perPage int, query, voucherType string) ([]models.CashVoucher, error) {
-	return FetchCashVouchersWithTyped(token, page, perPage, query, voucherType, nil)
+	return FetchCashVouchersWithTypedContext(context.Background(), token, page, perPage, query, voucherType, nil)
+}
+
+// FetchCashVouchersContext fetches cash vouchers propagating ctx.
+func FetchCashVouchersContext(ctx context.Context, token string, page, perPage int, query, voucherType string) ([]models.CashVoucher, error) {
+	return FetchCashVouchersWithTypedContext(ctx, token, page, perPage, query, voucherType, nil)
 }
 
 // FetchCashVouchersWithTyped is FetchCashVouchers + typed-field filters
 // (currently `sequence_number`, server-side aliased to `voucher_number`).
 func FetchCashVouchersWithTyped(token string, page, perPage int, query, voucherType string, typed map[string]string) ([]models.CashVoucher, error) {
+	return FetchCashVouchersWithTypedContext(context.Background(), token, page, perPage, query, voucherType, typed)
+}
+
+// FetchCashVouchersWithTypedContext is FetchCashVouchersWithTyped propagating ctx.
+func FetchCashVouchersWithTypedContext(ctx context.Context, token string, page, perPage int, query, voucherType string, typed map[string]string) ([]models.CashVoucher, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	cacheKey := fmt.Sprintf("cash_vouchers_%d_%d_%s_%s_%s", page, perPage, query, voucherType, typedCacheSuffix(typed))
 	if cached, ok := APICache.Get(cacheKey); ok {
 		if v, ok := cached.([]models.CashVoucher); ok {
@@ -49,7 +63,7 @@ func FetchCashVouchersWithTyped(token string, page, perPage int, query, voucherT
 	body, _ := json.Marshal(payload)
 	log.Printf("🔵 [API REQUEST] POST %s/api/v2/cash_voucher/all", config.BackendDomain)
 
-	req, _ := http.NewRequest("POST", config.BackendDomain+"/api/v2/cash_voucher/all", bytes.NewBuffer(body))
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, config.BackendDomain+"/api/v2/cash_voucher/all", bytes.NewBuffer(body))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := DoAuthedRequest(req, token)
 	if err != nil {
@@ -105,9 +119,17 @@ func typedCacheSuffix(typed map[string]string) string {
 
 // FetchCashVoucherDetail fetches a single cash voucher as raw map.
 func FetchCashVoucherDetail(token string, id string) (map[string]interface{}, error) {
+	return FetchCashVoucherDetailContext(context.Background(), token, id)
+}
+
+// FetchCashVoucherDetailContext fetches a single cash voucher propagating ctx.
+func FetchCashVoucherDetailContext(ctx context.Context, token string, id string) (map[string]interface{}, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	log.Printf("🔵 [API REQUEST] GET %s/api/v2/cash_voucher/%s", config.BackendDomain, id)
 
-	req, _ := http.NewRequest("GET", config.BackendDomain+"/api/v2/cash_voucher/"+id, nil)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, config.BackendDomain+"/api/v2/cash_voucher/"+id, nil)
 	resp, err := DoAuthedRequest(req, token)
 	if err != nil {
 		return nil, err
@@ -183,7 +205,15 @@ func CashVoucherStatusByState(state int) (string, string) {
 
 // ApproveCashVoucher sends an approve request for a cash voucher.
 func ApproveCashVoucher(token string, id string) error {
-	req, _ := http.NewRequest("POST", config.BackendDomain+"/api/v2/cash_voucher/"+id+"/approve", bytes.NewBufferString("{}"))
+	return ApproveCashVoucherContext(context.Background(), token, id)
+}
+
+// ApproveCashVoucherContext sends an approve request propagating ctx.
+func ApproveCashVoucherContext(ctx context.Context, token string, id string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, config.BackendDomain+"/api/v2/cash_voucher/"+id+"/approve", bytes.NewBufferString("{}"))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := DoAuthedRequest(req, token)
 	if err != nil {
@@ -200,7 +230,15 @@ func ApproveCashVoucher(token string, id string) error {
 
 // PostCashVoucher sends a post request for a cash voucher (irreversible).
 func PostCashVoucher(token string, id string) error {
-	req, _ := http.NewRequest("POST", config.BackendDomain+"/api/v2/cash_voucher/"+id+"/post", bytes.NewBufferString("{}"))
+	return PostCashVoucherContext(context.Background(), token, id)
+}
+
+// PostCashVoucherContext sends a post request propagating ctx.
+func PostCashVoucherContext(ctx context.Context, token string, id string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, config.BackendDomain+"/api/v2/cash_voucher/"+id+"/post", bytes.NewBufferString("{}"))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := DoAuthedRequest(req, token)
 	if err != nil {

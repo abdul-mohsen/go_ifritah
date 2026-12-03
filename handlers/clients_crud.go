@@ -25,7 +25,7 @@ func HandleClients(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query().Get("q")
 	typed := helpers.TypedListFilters("clients", r.URL.Query())
 
-	clients, err := helpers.FetchClientsList(token, helpers.ListOpts{
+	clients, err := helpers.FetchClientsListContext(r.Context(), token, helpers.ListOpts{
 		Page:    0,
 		PerPage: 10000,
 		Query:   query,
@@ -148,7 +148,7 @@ func HandleClientDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	client, err := helpers.FetchClientByID(token, id)
+	client, err := helpers.FetchClientByIDContext(r.Context(), token, id)
 	if err != nil {
 		client = models.Client{ID: id, Name: "عميل #" + id}
 	}
@@ -169,7 +169,7 @@ func HandleEditClient(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	client, err := helpers.FetchClientByID(token, id)
+	client, err := helpers.FetchClientByIDContext(r.Context(), token, id)
 	if err != nil {
 		client = models.Client{ID: id}
 	}
@@ -212,7 +212,7 @@ func HandleCreateClient(w http.ResponseWriter, r *http.Request) {
 
 	payload := buildClientPayload(r)
 	jsonPayload, _ := json.Marshal(payload)
-	req, _ := http.NewRequest("POST", config.BackendDomain+"/api/v2/client", bytes.NewBuffer(jsonPayload))
+	req, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, config.BackendDomain+"/api/v2/client", bytes.NewBuffer(jsonPayload))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := helpers.DoAuthedRequest(req, token)
 	if err != nil {
@@ -270,7 +270,7 @@ func HandleUpdateClient(w http.ResponseWriter, r *http.Request) {
 
 	payload := buildClientPayload(r)
 	jsonPayload, _ := json.Marshal(payload)
-	req, _ := http.NewRequest("PUT", config.BackendDomain+"/api/v2/client/"+id, bytes.NewBuffer(jsonPayload))
+	req, _ := http.NewRequestWithContext(r.Context(), http.MethodPut, config.BackendDomain+"/api/v2/client/"+id, bytes.NewBuffer(jsonPayload))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := helpers.DoAuthedRequest(req, token)
 	if err != nil {
@@ -297,7 +297,7 @@ func HandleDeleteClient(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	req, _ := http.NewRequest("DELETE", config.BackendDomain+"/api/v2/client/"+id, nil)
+	req, _ := http.NewRequestWithContext(r.Context(), http.MethodDelete, config.BackendDomain+"/api/v2/client/"+id, nil)
 	resp, err := helpers.DoAuthedRequest(req, token)
 	if err != nil {
 		helpers.WriteErrorResponse(w, http.StatusInternalServerError, nil, "")

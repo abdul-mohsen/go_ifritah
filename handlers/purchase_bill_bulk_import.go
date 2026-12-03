@@ -54,7 +54,7 @@ func HandleBulkPurchaseBillImport(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
-		if err := postImportedBill(token, "/api/v2/purchase_bill", payloads[i]); err != nil {
+		if err := postImportedBill(r.Context(), token, "/api/v2/purchase_bill", payloads[i]); err != nil {
 			itemResult.Error = err.Error()
 			result.Failed++
 		} else {

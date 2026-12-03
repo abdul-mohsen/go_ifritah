@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"bytes"
+	"context"
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
@@ -110,8 +111,8 @@ func buildSupplierPayload(r *http.Request) map[string]interface{} {
 }
 
 // findSupplierByID fetches all suppliers and returns the one matching the given ID.
-func findSupplierByID(token string, id string) (models.Supplier, bool) {
-	suppliers, err := helpers.FetchSuppliers(token)
+func findSupplierByID(ctx context.Context, token string, id string) (models.Supplier, bool) {
+	suppliers, err := helpers.FetchSuppliersContext(ctx, token)
 	if err != nil {
 		return models.Supplier{}, false
 	}
@@ -137,7 +138,7 @@ func HandleSuppliers(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query().Get("q")
 	typed := helpers.TypedListFilters("suppliers", r.URL.Query())
 
-	suppliers, err := helpers.FetchSuppliersList(token, helpers.ListOpts{
+	suppliers, err := helpers.FetchSuppliersListContext(r.Context(), token, helpers.ListOpts{
 		Page:    0,
 		PerPage: 10000,
 		Query:   query,
@@ -178,12 +179,12 @@ func HandleSuppliers(w http.ResponseWriter, r *http.Request) {
 	}
 
 	helpers.Render(w, r, "suppliers", map[string]interface{}{
-		"title":           "الموردين",
-		"suppliers":       pagedSuppliers,
-		"pagination":      pagination,
-		"prev_page":       prevPage,
-		"next_page":       nextPage,
-		"query":           query,
+		"title":            "الموردين",
+		"suppliers":        pagedSuppliers,
+		"pagination":       pagination,
+		"prev_page":        prevPage,
+		"next_page":        nextPage,
+		"query":            query,
 		"all_supplier_ids": allIDs,
 	})
 }
@@ -230,7 +231,7 @@ func HandleCreateSupplier(w http.ResponseWriter, r *http.Request) {
 
 	payload := buildSupplierPayload(r)
 	jsonPayload, _ := json.Marshal(payload)
-	req, _ := http.NewRequest("POST", config.BackendDomain+"/api/v2/supplier", bytes.NewBuffer(jsonPayload))
+	req, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, config.BackendDomain+"/api/v2/supplier", bytes.NewBuffer(jsonPayload))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := helpers.DoAuthedRequest(req, token)
 	if err != nil {
@@ -258,7 +259,7 @@ func HandleSupplierDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	supplier, found := findSupplierByID(token, id)
+	supplier, found := findSupplierByID(r.Context(), token, id)
 	if !found {
 		supplier = models.Supplier{ID: helpers.ParseIntValue(id), Name: "مورد #" + id}
 	}
@@ -279,7 +280,7 @@ func HandleEditSupplier(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	supplier, found := findSupplierByID(token, id)
+	supplier, found := findSupplierByID(r.Context(), token, id)
 	if !found {
 		supplier = models.Supplier{ID: helpers.ParseIntValue(id)}
 	}
@@ -302,7 +303,7 @@ func HandleGetSupplier(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	supplier, found := findSupplierByID(token, id)
+	supplier, found := findSupplierByID(r.Context(), token, id)
 	if !found {
 		w.WriteHeader(http.StatusNotFound)
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": "supplier not found"})
@@ -348,7 +349,7 @@ func HandleUpdateSupplier(w http.ResponseWriter, r *http.Request) {
 
 	payload := buildSupplierPayload(r)
 	jsonPayload, _ := json.Marshal(payload)
-	req, _ := http.NewRequest("PUT", config.BackendDomain+"/api/v2/supplier/"+id, bytes.NewBuffer(jsonPayload))
+	req, _ := http.NewRequestWithContext(r.Context(), http.MethodPut, config.BackendDomain+"/api/v2/supplier/"+id, bytes.NewBuffer(jsonPayload))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := helpers.DoAuthedRequest(req, token)
 	if err != nil {
@@ -377,7 +378,7 @@ func HandleDeleteSupplier(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	req, _ := http.NewRequest("DELETE", config.BackendDomain+"/api/v2/supplier/"+id, nil)
+	req, _ := http.NewRequestWithContext(r.Context(), http.MethodDelete, config.BackendDomain+"/api/v2/supplier/"+id, nil)
 	resp, err := helpers.DoAuthedRequest(req, token)
 	if err != nil {
 		helpers.WriteErrorResponse(w, http.StatusInternalServerError, nil, "")
@@ -400,7 +401,7 @@ func HandleSupplierReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	supplier, found := findSupplierByID(token, id)
+	supplier, found := findSupplierByID(r.Context(), token, id)
 	if !found {
 		helpers.WriteErrorResponse(w, http.StatusNotFound, nil, msgSupplierNotFound)
 		return
@@ -410,7 +411,7 @@ func HandleSupplierReport(w http.ResponseWriter, r *http.Request) {
 	dateFrom, dateTo := supplierReportDateRange(r)
 
 	supplierID, _ := strconv.Atoi(id)
-	report, err := helpers.FetchSupplierReport(token, supplierID, dateFrom, dateTo)
+	report, err := helpers.FetchSupplierReportContext(r.Context(), token, supplierID, dateFrom, dateTo)
 	if err != nil {
 		helpers.WriteErrorResponse(w, http.StatusInternalServerError, nil, msgSupplierReportFailed)
 		return
@@ -450,7 +451,7 @@ func HandleExportSupplierReportCSV(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	_, found := findSupplierByID(token, id)
+	_, found := findSupplierByID(r.Context(), token, id)
 	if !found {
 		helpers.WriteErrorResponse(w, http.StatusNotFound, nil, msgSupplierNotFound)
 		return
@@ -460,7 +461,7 @@ func HandleExportSupplierReportCSV(w http.ResponseWriter, r *http.Request) {
 
 	dateFrom, dateTo := supplierReportDateRange(r)
 
-	report, err := helpers.FetchSupplierReport(token, supplierID, dateFrom, dateTo)
+	report, err := helpers.FetchSupplierReportContext(r.Context(), token, supplierID, dateFrom, dateTo)
 	if err != nil {
 		helpers.WriteErrorResponse(w, http.StatusInternalServerError, nil, msgSupplierReportFailed)
 		return
@@ -550,7 +551,7 @@ func loadSupplierReportForDownload(w http.ResponseWriter, r *http.Request) (mode
 		return models.Supplier{}, helpers.SupplierReportResult{}, "", "", false
 	}
 
-	supplier, found := findSupplierByID(token, id)
+	supplier, found := findSupplierByID(r.Context(), token, id)
 	if !found {
 		helpers.WriteErrorResponse(w, http.StatusNotFound, nil, msgSupplierNotFound)
 		return models.Supplier{}, helpers.SupplierReportResult{}, "", "", false
@@ -563,7 +564,7 @@ func loadSupplierReportForDownload(w http.ResponseWriter, r *http.Request) (mode
 	}
 
 	dateFrom, dateTo := supplierReportDateRange(r)
-	report, err := helpers.FetchSupplierReport(token, supplierID, dateFrom, dateTo)
+	report, err := helpers.FetchSupplierReportContext(r.Context(), token, supplierID, dateFrom, dateTo)
 	if err != nil {
 		helpers.WriteErrorResponse(w, http.StatusInternalServerError, nil, msgSupplierReportFailed)
 		return models.Supplier{}, helpers.SupplierReportResult{}, "", "", false

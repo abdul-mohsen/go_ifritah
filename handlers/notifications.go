@@ -4,13 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"time"
 
 	"afrita/helpers"
 	"afrita/models"
+	"afrita/observability"
 
 	"github.com/gorilla/mux"
 )
@@ -51,10 +52,10 @@ func HandleNotifications(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// Soft-fail: render the page empty rather than 500ing the user out of
-		// their dashboard. Log the raw error server-side; surface a generic
+		// their dashboard. Log the sanitized error server-side; surface a generic
 		// user-safe message to the template (avoids leaking backend hostnames,
 		// internal paths, or DB hints).
-		log.Printf("[notifications] backend fetch failed: %v", err)
+		logNotificationUpstreamError(r.Context(), "list", err)
 		helpers.Render(w, r, "notifications", map[string]interface{}{
 			"title":         "التنبيهات",
 			"notifications": []models.Notification{},
@@ -151,6 +152,7 @@ func HandleNotificationUnreadCount(w http.ResponseWriter, r *http.Request) {
 			writeNotifJSON(w, http.StatusUnauthorized, map[string]any{"count": 0})
 			return
 		}
+		logNotificationUpstreamError(r.Context(), "unread_count", err)
 		writeNotifJSON(w, http.StatusBadGateway, map[string]any{
 			"count": 0,
 			"error": "upstream unavailable",
@@ -281,11 +283,32 @@ func writeNotifError(w http.ResponseWriter, r *http.Request, err error) {
 		})
 	default:
 		// Don't echo the raw upstream error to clients (info disclosure).
-		// Log it for ops, return a stable user-safe message.
-		log.Printf("[notifications] upstream error: %v", err)
+		// Log it with correlation IDs for ops, return a stable user-safe message.
+		logNotificationUpstreamError(r.Context(), "proxy", err)
 		writeNotifJSON(w, http.StatusBadGateway, map[string]any{
 			"success": false,
 			"error":   "فشل الاتصال بالخادم",
 		})
 	}
+}
+
+func logNotificationUpstreamError(ctx context.Context, op string, err error) {
+	upstreamStatus := http.StatusBadGateway
+	var statusErr *helpers.UpstreamStatusError
+	if errors.As(err, &statusErr) && statusErr.StatusCode > 0 {
+		upstreamStatus = statusErr.StatusCode
+	}
+	observability.RecordSpanError(ctx, err, upstreamStatus)
+	slog.ErrorContext(ctx, "notifications upstream error",
+		"service", observability.ServiceName(),
+		"tenant_id", observability.TenantIDFromContext(ctx),
+		"request_id", observability.RequestIDFromContext(ctx),
+		"trace_id", observability.TraceIDFromContext(ctx),
+		"span_id", observability.SpanIDFromContext(ctx),
+		"user_id", observability.UserIDFromContext(ctx),
+		"user_role", observability.UserRoleFromContext(ctx),
+		"operation", op,
+		"upstream_status", upstreamStatus,
+		"upstream_error", observability.RedactString(err.Error()),
+	)
 }

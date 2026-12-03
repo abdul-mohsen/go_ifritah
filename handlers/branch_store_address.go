@@ -40,15 +40,17 @@ package handlers
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"strings"
 
 	"afrita/config"
 	"afrita/helpers"
+	"afrita/observability"
 
 	"github.com/gorilla/mux"
 )
@@ -66,8 +68,8 @@ type branchStoreAddressBody struct {
 // raw `detail` map. The response shape is:
 //
 //	{ "detail": { "id":..., "name":..., "stores":[{id,name},...], ... } }
-func fetchBranchDetail(sessionID, branchID string) (map[string]interface{}, int, error) {
-	return fetchDetailJSON(sessionID,
+func fetchBranchDetail(ctx context.Context, sessionID, branchID string) (map[string]interface{}, int, error) {
+	return fetchDetailJSON(ctx, sessionID,
 		config.BackendDomain+"/api/v2/branch/"+branchID,
 		"branch fetch")
 }
@@ -86,8 +88,8 @@ func firstStoreID(detail map[string]interface{}) (int, string, bool) {
 	return int(idF), name, idF > 0
 }
 
-func fetchStoreDetail(sessionID string, storeID int) (map[string]interface{}, int, error) {
-	return fetchDetailJSON(sessionID,
+func fetchStoreDetail(ctx context.Context, sessionID string, storeID int) (map[string]interface{}, int, error) {
+	return fetchDetailJSON(ctx, sessionID,
 		fmt.Sprintf("%s/api/v2/store/%d", config.BackendDomain, storeID),
 		"store fetch")
 }
@@ -95,8 +97,8 @@ func fetchStoreDetail(sessionID string, storeID int) (map[string]interface{}, in
 // fetchDetailJSON does an authed GET, parses the JSON body, and returns the
 // nested `detail` object if the BE wraps the row in one. Used by the branch
 // and store fetchers, which share an identical envelope shape.
-func fetchDetailJSON(sessionID, url, opLabel string) (map[string]interface{}, int, error) {
-	req, err := http.NewRequest("GET", url, nil)
+func fetchDetailJSON(ctx context.Context, sessionID, url, opLabel string) (map[string]interface{}, int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -134,12 +136,16 @@ func HandleGetBranchStoreAddress(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	detail, sc, err := fetchBranchDetail(sessionID, branchID)
+	detail, sc, err := fetchBranchDetail(r.Context(), sessionID, branchID)
 	if err != nil {
-		log.Printf("[BRANCH-STORE-ADDR] GET branch error: %v", err)
 		if sc == 0 {
 			sc = http.StatusBadGateway
 		}
+		observability.RecordSpanError(r.Context(), err, sc)
+		slog.ErrorContext(r.Context(), "branch store address fetch branch failed",
+			"upstream_status", sc,
+			"upstream_error", observability.RedactString(err.Error()),
+		)
 		writeBranchStoreErr(w, sc, "فشل جلب بيانات الفرع")
 		return
 	}
@@ -153,12 +159,16 @@ func HandleGetBranchStoreAddress(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	store, sc2, err := fetchStoreDetail(sessionID, storeID)
+	store, sc2, err := fetchStoreDetail(r.Context(), sessionID, storeID)
 	if err != nil {
-		log.Printf("[BRANCH-STORE-ADDR] GET store error: %v", err)
 		if sc2 == 0 {
 			sc2 = http.StatusBadGateway
 		}
+		observability.RecordSpanError(r.Context(), err, sc2)
+		slog.ErrorContext(r.Context(), "branch store address fetch store failed",
+			"upstream_status", sc2,
+			"upstream_error", observability.RedactString(err.Error()),
+		)
 		writeBranchStoreErr(w, sc2, "فشل جلب بيانات المخزن")
 		return
 	}
@@ -211,12 +221,16 @@ func HandleUpdateBranchStoreAddress(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	detail, sc, err := fetchBranchDetail(sessionID, branchID)
+	detail, sc, err := fetchBranchDetail(r.Context(), sessionID, branchID)
 	if err != nil {
-		log.Printf("[BRANCH-STORE-ADDR] PUT fetch branch: %v", err)
 		if sc == 0 {
 			sc = http.StatusBadGateway
 		}
+		observability.RecordSpanError(r.Context(), err, sc)
+		slog.ErrorContext(r.Context(), "branch store address update fetch branch failed",
+			"upstream_status", sc,
+			"upstream_error", observability.RedactString(err.Error()),
+		)
 		writeBranchStoreErr(w, sc, "فشل جلب بيانات الفرع")
 		return
 	}
@@ -225,7 +239,7 @@ func HandleUpdateBranchStoreAddress(w http.ResponseWriter, r *http.Request) {
 
 	if hasStore {
 		// Preserve store name; backend's PUT requires it.
-		store, _, _ := fetchStoreDetail(sessionID, storeID)
+		store, _, _ := fetchStoreDetail(r.Context(), sessionID, storeID)
 		name := str(store["name"])
 		if name == "" {
 			name = strings.TrimSpace(str(detail["name"])) + " - Main"
@@ -240,10 +254,12 @@ func HandleUpdateBranchStoreAddress(w http.ResponseWriter, r *http.Request) {
 			"postal_code":     body.PostalCode,
 			"country":         body.Country,
 		}
-		if err := proxyJSON(sessionID, "PUT",
+		if err := proxyJSON(r.Context(), sessionID, http.MethodPut,
 			fmt.Sprintf("%s/api/v2/store/%d", config.BackendDomain, storeID),
 			payload, w); err != nil {
-			log.Printf("[BRANCH-STORE-ADDR] PUT store: %v", err)
+			slog.ErrorContext(r.Context(), "branch store address PUT store failed",
+				"upstream_error", observability.RedactString(err.Error()),
+			)
 		}
 		return
 	}
@@ -263,9 +279,11 @@ func HandleUpdateBranchStoreAddress(w http.ResponseWriter, r *http.Request) {
 		"postal_code":     body.PostalCode,
 		"country":         body.Country,
 	}
-	if err := proxyJSON(sessionID, "POST",
+	if err := proxyJSON(r.Context(), sessionID, http.MethodPost,
 		config.BackendDomain+"/api/v2/store", payload, w); err != nil {
-		log.Printf("[BRANCH-STORE-ADDR] POST store: %v", err)
+		slog.ErrorContext(r.Context(), "branch store address POST store failed",
+			"upstream_error", observability.RedactString(err.Error()),
+		)
 	}
 }
 
@@ -305,9 +323,9 @@ func writeBranchStoreErr(w http.ResponseWriter, status int, msg string) {
 	writeBranchStoreJSON(w, status, map[string]string{"detail": msg})
 }
 
-func proxyJSON(sessionID, method, url string, payload map[string]interface{}, w http.ResponseWriter) error {
+func proxyJSON(ctx context.Context, sessionID, method, url string, payload map[string]interface{}, w http.ResponseWriter) error {
 	buf, _ := json.Marshal(payload)
-	req, err := http.NewRequest(method, url, bytes.NewBuffer(buf))
+	req, err := http.NewRequestWithContext(ctx, method, url, bytes.NewBuffer(buf))
 	if err != nil {
 		writeBranchStoreErr(w, http.StatusInternalServerError, "internal error")
 		return err
@@ -315,6 +333,7 @@ func proxyJSON(sessionID, method, url string, payload map[string]interface{}, w 
 	req.Header.Set(headerContentType, mimeJSON)
 	resp, err := helpers.DoAuthedRequestWithRetry(req, sessionID)
 	if err != nil {
+		observability.RecordSpanError(ctx, err, http.StatusBadGateway)
 		if helpers.IsUnauthorizedError(err) {
 			writeBranchStoreErr(w, http.StatusUnauthorized, "انتهت الجلسة")
 			return err

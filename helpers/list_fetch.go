@@ -2,6 +2,7 @@ package helpers
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -89,11 +90,14 @@ type ListMeta struct {
 	PrevCursor string `json:"prev_cursor,omitempty"`
 }
 
-// postListBytes does a single POST against a BE list endpoint and returns
-// the raw response bytes. No caching — opts vary per request.
-func postListBytes(token, endpoint string, opts ListOpts) ([]byte, error) {
+// postListBytesContext does a single POST against a BE list endpoint and returns
+// the raw response bytes while propagating ctx (traceparent + X-Request-ID).
+func postListBytesContext(ctx context.Context, token, endpoint string, opts ListOpts) ([]byte, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	url := config.BackendDomain + endpoint
-	req, err := http.NewRequest("POST", url, bytes.NewBuffer(opts.MarshalListPayload()))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewBuffer(opts.MarshalListPayload()))
 	if err != nil {
 		return nil, fmt.Errorf("new request: %w", err)
 	}
@@ -111,7 +115,12 @@ func postListBytes(token, endpoint string, opts ListOpts) ([]byte, error) {
 
 // FetchBranchesList — backend-driven branches list page.
 func FetchBranchesList(token string, opts ListOpts) ([]models.Branch, error) {
-	body, err := postListBytes(token, "/api/v2/branch/all", opts)
+	return FetchBranchesListContext(context.Background(), token, opts)
+}
+
+// FetchBranchesListContext — backend-driven branches list page propagating ctx.
+func FetchBranchesListContext(ctx context.Context, token string, opts ListOpts) ([]models.Branch, error) {
+	body, err := postListBytesContext(ctx, token, "/api/v2/branch/all", opts)
 	if err != nil {
 		return nil, err
 	}
@@ -120,7 +129,12 @@ func FetchBranchesList(token string, opts ListOpts) ([]models.Branch, error) {
 
 // FetchClientsList — backend-driven clients list page.
 func FetchClientsList(token string, opts ListOpts) ([]models.Client, error) {
-	body, err := postListBytes(token, "/api/v2/client/all", opts)
+	return FetchClientsListContext(context.Background(), token, opts)
+}
+
+// FetchClientsListContext — backend-driven clients list page propagating ctx.
+func FetchClientsListContext(ctx context.Context, token string, opts ListOpts) ([]models.Client, error) {
+	body, err := postListBytesContext(ctx, token, "/api/v2/client/all", opts)
 	if err != nil {
 		return nil, err
 	}
@@ -129,7 +143,12 @@ func FetchClientsList(token string, opts ListOpts) ([]models.Client, error) {
 
 // FetchSuppliersList — backend-driven suppliers list page.
 func FetchSuppliersList(token string, opts ListOpts) ([]models.Supplier, error) {
-	body, err := postListBytes(token, "/api/v2/supplier/all", opts)
+	return FetchSuppliersListContext(context.Background(), token, opts)
+}
+
+// FetchSuppliersListContext — backend-driven suppliers list page propagating ctx.
+func FetchSuppliersListContext(ctx context.Context, token string, opts ListOpts) ([]models.Supplier, error) {
+	body, err := postListBytesContext(ctx, token, "/api/v2/supplier/all", opts)
 	if err != nil {
 		return nil, err
 	}
@@ -139,8 +158,16 @@ func FetchSuppliersList(token string, opts ListOpts) ([]models.Supplier, error) 
 // FetchStoresList — backend-driven stores list page. The /stores/all endpoint
 // is GET-only today; pass page_number / page_size / query as URL params.
 func FetchStoresList(token string, opts ListOpts) ([]models.Store, error) {
+	return FetchStoresListContext(context.Background(), token, opts)
+}
+
+// FetchStoresListContext — backend-driven stores list page propagating ctx.
+func FetchStoresListContext(ctx context.Context, token string, opts ListOpts) ([]models.Store, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	url := config.BackendDomain + "/api/v2/stores/all"
-	req, err := http.NewRequest("GET", url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, fmt.Errorf("new request: %w", err)
 	}
@@ -170,7 +197,12 @@ func FetchStoresList(token string, opts ListOpts) ([]models.Store, error) {
 
 // FetchProductsList — backend-driven products list page.
 func FetchProductsList(token string, opts ListOpts) ([]models.Product, error) {
-	body, err := postListBytes(token, "/api/v2/product/all", opts)
+	return FetchProductsListContext(context.Background(), token, opts)
+}
+
+// FetchProductsListContext — backend-driven products list page propagating ctx.
+func FetchProductsListContext(ctx context.Context, token string, opts ListOpts) ([]models.Product, error) {
+	body, err := postListBytesContext(ctx, token, "/api/v2/product/all", opts)
 	if err != nil {
 		return nil, err
 	}
@@ -255,7 +287,12 @@ func FetchProductsList(token string, opts ListOpts) ([]models.Product, error) {
 
 // FetchOrdersList — backend-driven orders list page.
 func FetchOrdersList(token string, opts ListOpts) ([]map[string]interface{}, error) {
-	body, err := postListBytes(token, "/api/v2/order/all", opts)
+	return FetchOrdersListContext(context.Background(), token, opts)
+}
+
+// FetchOrdersListContext — backend-driven orders list page propagating ctx.
+func FetchOrdersListContext(ctx context.Context, token string, opts ListOpts) ([]map[string]interface{}, error) {
+	body, err := postListBytesContext(ctx, token, "/api/v2/order/all", opts)
 	if err != nil {
 		return nil, err
 	}

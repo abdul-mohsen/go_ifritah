@@ -84,6 +84,7 @@ COPY handlers ./handlers
 COPY helpers ./helpers
 COPY middleware ./middleware
 COPY models ./models
+COPY observability ./observability
 COPY resources ./resources
 
 # Build the application (optimized)

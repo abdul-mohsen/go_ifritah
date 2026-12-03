@@ -25,7 +25,7 @@ func HandleImportBillsPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	stores, _ := helpers.FetchStores(token)
+	stores, _ := helpers.FetchStoresContext(r.Context(), token)
 	if stores == nil {
 		stores = []models.Store{}
 	}
@@ -131,7 +131,7 @@ func HandleImportBillsUpload(w http.ResponseWriter, r *http.Request) {
 		jsonPayload, _ := json.Marshal(bill)
 		log.Printf("[CSV IMPORT] Bill %d/%d payload: %s", i+1, len(bills), string(jsonPayload))
 
-		req, _ := http.NewRequest("POST", config.BackendDomain+"/api/v2/bill", bytes.NewBuffer(jsonPayload))
+		req, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, config.BackendDomain+"/api/v2/bill", bytes.NewBuffer(jsonPayload))
 		req.Header.Set("Content-Type", "application/json")
 
 		resp, err := helpers.DoAuthedRequest(req, token)

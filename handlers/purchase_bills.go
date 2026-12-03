@@ -45,7 +45,7 @@ func HandlePurchaseBills(w http.ResponseWriter, r *http.Request) {
 
 	// Search + state filter are BE-driven. Sort is FE-only (see
 	// static/js/script.js sortable table init).
-	bills, err := helpers.FetchPurchaseBillsAll(token, 1, query, stateFilter)
+	bills, err := helpers.FetchPurchaseBillsAllContext(r.Context(), token, 1, query, stateFilter)
 	backendErr := ""
 	if err != nil {
 		if helpers.IsUnauthorizedError(err) {
@@ -114,9 +114,9 @@ func HandleAddPurchaseBill(w http.ResponseWriter, r *http.Request) {
 	}
 
 	sessionID := helpers.GetSessionIDFromRequest(r)
-	ensureSettingsLoaded(sessionID, token)
-	stores, _ := helpers.FetchStores(token)
-	suppliers, _ := helpers.FetchSuppliers(token)
+	ensureSettingsLoaded(r.Context(), sessionID, token)
+	stores, _ := helpers.FetchStoresContext(r.Context(), token)
+	suppliers, _ := helpers.FetchSuppliersContext(r.Context(), token)
 	today := time.Now().Format("2006-01-02")
 
 	helpers.Render(w, r, "add-purchase-bill", map[string]interface{}{
@@ -154,7 +154,7 @@ func HandlePurchaseBillDuplicateCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	req, err := http.NewRequest(http.MethodPost, config.BackendDomain+"/api/v2/purchase_bill/duplicate-check", bytes.NewBuffer(body))
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, config.BackendDomain+"/api/v2/purchase_bill/duplicate-check", bytes.NewBuffer(body))
 	if err != nil {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusInternalServerError)
@@ -247,7 +247,7 @@ func HandleCreatePurchaseBill(w http.ResponseWriter, r *http.Request) {
 
 	log.Printf("[CREATE PURCHASE BILL] Payload: %s", helpers.SanitizeForLog(string(jsonPayload)))
 
-	req, _ := http.NewRequest("POST", config.BackendDomain+"/api/v2/purchase_bill", bytes.NewBuffer(jsonPayload))
+	req, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, config.BackendDomain+"/api/v2/purchase_bill", bytes.NewBuffer(jsonPayload))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := helpers.DoAuthedRequest(req, token)
 	if err != nil {
@@ -278,7 +278,7 @@ func HandleGetPurchaseBill(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Fetch and parse the purchase bill into structured data
-	invoice, products, manualProducts, extra, err := helpers.FetchPurchaseBillDetail(token, id)
+	invoice, products, manualProducts, extra, err := helpers.FetchPurchaseBillDetailContext(r.Context(), token, id)
 	if err != nil {
 		helpers.WriteErrorResponse(w, http.StatusInternalServerError, nil, "")
 		return
@@ -287,8 +287,8 @@ func HandleGetPurchaseBill(w http.ResponseWriter, r *http.Request) {
 	// Keep products and manual_products separate for the detail template
 
 	// Resolve store and supplier names
-	stores, _ := helpers.FetchStores(token)
-	suppliers, _ := helpers.FetchSuppliers(token)
+	stores, _ := helpers.FetchStoresContext(r.Context(), token)
+	suppliers, _ := helpers.FetchSuppliersContext(r.Context(), token)
 
 	storeName := ""
 	storeID := 0
@@ -436,9 +436,9 @@ func HandleEditPurchaseBill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sessionID := helpers.GetSessionIDFromRequest(r)
-	ensureSettingsLoaded(sessionID, token)
+	ensureSettingsLoaded(r.Context(), sessionID, token)
 
-	req, _ := http.NewRequest("GET", config.BackendDomain+"/api/v2/purchase_bill/"+id, nil)
+	req, _ := http.NewRequestWithContext(r.Context(), http.MethodGet, config.BackendDomain+"/api/v2/purchase_bill/"+id, nil)
 	resp, err := helpers.DoAuthedRequest(req, token)
 	if err != nil {
 		helpers.WriteErrorResponse(w, http.StatusInternalServerError, nil, "")
@@ -457,9 +457,9 @@ func HandleEditPurchaseBill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	stores, _ := helpers.FetchStores(token)
-	suppliers, _ := helpers.FetchSuppliers(token)
-	products, _ := helpers.FetchProducts(token)
+	stores, _ := helpers.FetchStoresContext(r.Context(), token)
+	suppliers, _ := helpers.FetchSuppliersContext(r.Context(), token)
+	products, _ := helpers.FetchProductsContext(r.Context(), token)
 
 	// Decode products from the raw bill (handles base64-encoded JSON)
 	billProducts := helpers.ParseBillItemsPublic(bill["products"])
@@ -533,7 +533,7 @@ func HandleUpdatePurchaseBill(w http.ResponseWriter, r *http.Request) {
 
 	log.Printf("[UPDATE PURCHASE BILL] ID=%s Payload: %s", id, string(body))
 
-	req, _ := http.NewRequest("PUT", config.BackendDomain+"/api/v2/purchase_bill/"+id, bytes.NewBuffer(body))
+	req, _ := http.NewRequestWithContext(r.Context(), http.MethodPut, config.BackendDomain+"/api/v2/purchase_bill/"+id, bytes.NewBuffer(body))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := helpers.DoAuthedRequest(req, token)
 	if err != nil {
@@ -563,7 +563,7 @@ func HandleDeletePurchaseBill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	req, _ := http.NewRequest("DELETE", config.BackendDomain+"/api/v2/purchase_bill/"+id, nil)
+	req, _ := http.NewRequestWithContext(r.Context(), http.MethodDelete, config.BackendDomain+"/api/v2/purchase_bill/"+id, nil)
 	resp, err := helpers.DoAuthedRequest(req, token)
 	if err != nil {
 		helpers.WriteErrorResponse(w, http.StatusInternalServerError, nil, "")

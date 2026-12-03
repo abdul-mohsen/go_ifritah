@@ -38,7 +38,7 @@ func HandleProducts(w http.ResponseWriter, r *http.Request) {
 	typed := helpers.TypedListFilters("products", r.URL.Query())
 
 	// Search/filter/sort are 100% backend-driven on this branch.
-	products, err := helpers.FetchProductsList(token, helpers.ListOpts{
+	products, err := helpers.FetchProductsListContext(r.Context(), token, helpers.ListOpts{
 		Page:    0,
 		PerPage: 10000,
 		Query:   query,
@@ -55,7 +55,7 @@ func HandleProducts(w http.ResponseWriter, r *http.Request) {
 		products = []models.Product{}
 		backendErr = "تعذر تحميل المنتجات من الخادم حالياً"
 	}
-	helpers.EnrichProductPartNames(products, token)
+	helpers.EnrichProductPartNamesContext(r.Context(), products, token)
 
 	page := helpers.ParseIntValue(r.URL.Query().Get("page"))
 	perPage := helpers.ParseIntValue(r.URL.Query().Get("per"))
@@ -88,7 +88,7 @@ func HandleAddProduct(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	stores, err := helpers.FetchStores(token)
+	stores, err := helpers.FetchStoresContext(r.Context(), token)
 	if err != nil {
 		stores = []models.Store{}
 	}
@@ -111,7 +111,7 @@ func HandleProductDetail(w http.ResponseWriter, r *http.Request) {
 
 	var product models.Product
 	found := false
-	req, _ := http.NewRequest("GET", config.BackendDomain+"/api/v2/product/"+id, nil)
+	req, _ := http.NewRequestWithContext(r.Context(), http.MethodGet, config.BackendDomain+"/api/v2/product/"+id, nil)
 	resp, err := helpers.DoAuthedRequest(req, token)
 	if err == nil && resp.StatusCode == 200 {
 		bodyBytes, _ := io.ReadAll(resp.Body)
@@ -128,7 +128,7 @@ func HandleProductDetail(w http.ResponseWriter, r *http.Request) {
 
 	if !found {
 		prodID := helpers.ParseIntValue(id)
-		products, _ := helpers.FetchProducts(token)
+		products, _ := helpers.FetchProductsContext(r.Context(), token)
 		for _, p := range products {
 			if p.ID == prodID || p.PartID == prodID {
 				product = p
@@ -143,7 +143,7 @@ func HandleProductDetail(w http.ResponseWriter, r *http.Request) {
 
 	// Enrich part name from parts API if not set
 	if product.PartName == "" && product.PartID > 0 {
-		if nameMap, err := helpers.FetchPartNames(token); err == nil {
+		if nameMap, err := helpers.FetchPartNamesContext(r.Context(), token); err == nil {
 			if name, ok := nameMap[product.PartID]; ok {
 				product.PartName = name
 			}
@@ -152,7 +152,7 @@ func HandleProductDetail(w http.ResponseWriter, r *http.Request) {
 
 	storeName := ""
 	if product.StoreID > 0 {
-		stores, _ := helpers.FetchStores(token)
+		stores, _ := helpers.FetchStoresContext(r.Context(), token)
 		for _, s := range stores {
 			if s.ID == product.StoreID {
 				storeName = s.Name
@@ -178,12 +178,12 @@ func HandleEditProduct(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	stores, _ := helpers.FetchStores(token)
+	stores, _ := helpers.FetchStoresContext(r.Context(), token)
 	if stores == nil {
 		stores = []models.Store{}
 	}
 
-	req, _ := http.NewRequest("GET", config.BackendDomain+"/api/v2/product/"+id, nil)
+	req, _ := http.NewRequestWithContext(r.Context(), http.MethodGet, config.BackendDomain+"/api/v2/product/"+id, nil)
 	resp, err := helpers.DoAuthedRequest(req, token)
 	var product models.Product
 	if err == nil && resp.StatusCode == 200 {
@@ -199,7 +199,7 @@ func HandleEditProduct(w http.ResponseWriter, r *http.Request) {
 
 	// Enrich part name
 	if product.PartName == "" && product.PartID > 0 {
-		if nameMap, err := helpers.FetchPartNames(token); err == nil {
+		if nameMap, err := helpers.FetchPartNamesContext(r.Context(), token); err == nil {
 			if name, ok := nameMap[product.PartID]; ok {
 				product.PartName = name
 			}
@@ -232,7 +232,7 @@ func HandleCreateProduct(w http.ResponseWriter, r *http.Request) {
 
 	// Validate: need at least store_id and one product row
 	if storeIDStr == "" || len(quantities) == 0 {
-		stores, _ := helpers.FetchStores(token)
+		stores, _ := helpers.FetchStoresContext(r.Context(), token)
 		if stores == nil {
 			stores = []models.Store{}
 		}
@@ -252,7 +252,7 @@ func HandleCreateProduct(w http.ResponseWriter, r *http.Request) {
 		}
 		if strings.TrimSpace(quantities[i]) == "" || i >= len(prices) ||
 			strings.TrimSpace(prices[i]) == "" || partName == "" {
-			stores, _ := helpers.FetchStores(token)
+			stores, _ := helpers.FetchStoresContext(r.Context(), token)
 			if stores == nil {
 				stores = []models.Store{}
 			}
@@ -313,7 +313,7 @@ func HandleCreateProduct(w http.ResponseWriter, r *http.Request) {
 	log.Printf("[CREATE PRODUCT] Product names: %v", sanitizedPartNames)
 	log.Printf("[CREATE PRODUCT] Payload: %s", helpers.SanitizeForLog(string(jsonPayload)))
 
-	req, _ := http.NewRequest("POST", config.BackendDomain+"/api/v2/product", bytes.NewBuffer(jsonPayload))
+	req, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, config.BackendDomain+"/api/v2/product", bytes.NewBuffer(jsonPayload))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := helpers.DoAuthedRequest(req, token)
 	if err != nil {
@@ -349,7 +349,7 @@ func HandleUpdateProduct(w http.ResponseWriter, r *http.Request) {
 		{Field: "store_id", Value: r.FormValue("store_id"), Required: true, Label: "المخزن"},
 	})
 	if errs != nil {
-		stores, _ := helpers.FetchStores(token)
+		stores, _ := helpers.FetchStoresContext(r.Context(), token)
 		if stores == nil {
 			stores = []models.Store{}
 		}
@@ -388,7 +388,7 @@ func HandleUpdateProduct(w http.ResponseWriter, r *http.Request) {
 	}
 	jsonPayload, _ := json.Marshal(payloadMap)
 
-	req, _ := http.NewRequest("PUT", config.BackendDomain+"/api/v2/product/"+id, bytes.NewBuffer(jsonPayload))
+	req, _ := http.NewRequestWithContext(r.Context(), http.MethodPut, config.BackendDomain+"/api/v2/product/"+id, bytes.NewBuffer(jsonPayload))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := helpers.DoAuthedRequest(req, token)
 	if err != nil {
@@ -415,7 +415,7 @@ func HandleDeleteProduct(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	req, _ := http.NewRequest("DELETE", config.BackendDomain+"/api/v2/product/"+id, nil)
+	req, _ := http.NewRequestWithContext(r.Context(), http.MethodDelete, config.BackendDomain+"/api/v2/product/"+id, nil)
 	resp, err := helpers.DoAuthedRequest(req, token)
 	if err != nil {
 		helpers.WriteErrorResponse(w, http.StatusInternalServerError, nil, "")

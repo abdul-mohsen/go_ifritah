@@ -278,11 +278,11 @@ func HandleDashboard(w http.ResponseWriter, r *http.Request) {
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		summary, summaryErr = helpers.FetchDashboardSummary(token, stateFilter, startDate, endDate, 6)
+		summary, summaryErr = helpers.FetchDashboardSummaryContext(r.Context(), token, stateFilter, startDate, endDate, 6)
 	}()
 	go func() {
 		defer wg.Done()
-		analytics, analyticsErr = helpers.FetchDashboardAnalytics(token, startDate, endDate, 6)
+		analytics, analyticsErr = helpers.FetchDashboardAnalyticsContext(r.Context(), token, startDate, endDate, 6)
 	}()
 	wg.Wait()
 
@@ -870,7 +870,7 @@ func HandleDashboardCompare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp, err := helpers.FetchDashboardCompareData(token, aStart, aEnd, bStart, bEnd)
+	resp, err := helpers.FetchDashboardCompareDataContext(r.Context(), token, aStart, aEnd, bStart, bEnd)
 	if err != nil {
 		if helpers.IsUnauthorizedError(err) {
 			helpers.HandleUnauthorized(w, r)
@@ -940,15 +940,16 @@ func HandleDashboardExportPDF(w http.ResponseWriter, r *http.Request) {
 		invErr, prodErr, clientErr, suppErr, orderErr, pbErr error
 	)
 	var wg sync.WaitGroup
+	ctx := r.Context()
 	wg.Add(6)
-	go func() { defer wg.Done(); invoices, invErr = helpers.FetchAllInvoicesUnpaginated(token) }()
-	go func() { defer wg.Done(); products, prodErr = helpers.FetchProducts(token) }()
-	go func() { defer wg.Done(); clients, clientErr = helpers.FetchClients(token) }()
-	go func() { defer wg.Done(); suppliers, suppErr = helpers.FetchSuppliers(token) }()
-	go func() { defer wg.Done(); orders, orderErr = helpers.FetchOrders(token) }()
+	go func() { defer wg.Done(); invoices, invErr = helpers.FetchAllInvoicesUnpaginatedContext(ctx, token) }()
+	go func() { defer wg.Done(); products, prodErr = helpers.FetchProductsContext(ctx, token) }()
+	go func() { defer wg.Done(); clients, clientErr = helpers.FetchClientsContext(ctx, token) }()
+	go func() { defer wg.Done(); suppliers, suppErr = helpers.FetchSuppliersContext(ctx, token) }()
+	go func() { defer wg.Done(); orders, orderErr = helpers.FetchOrdersContext(ctx, token) }()
 	go func() {
 		defer wg.Done()
-		purchaseBills, pbErr = helpers.FetchPurchaseBillsAll(token, 1, "", "")
+		purchaseBills, pbErr = helpers.FetchPurchaseBillsAllContext(ctx, token, 1, "", "")
 	}()
 	wg.Wait()
 

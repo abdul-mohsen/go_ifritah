@@ -37,6 +37,17 @@ var ErrNotifUnauthorized = errors.New("notification: unauthorized")
 // ErrNotifNotFound signals the resource (e.g. id) does not exist.
 var ErrNotifNotFound = errors.New("notification: not found")
 
+// UpstreamStatusError preserves the backend HTTP status code for structured
+// error logging and OpenTelemetry span enrichment.
+type UpstreamStatusError struct {
+	StatusCode int
+	Body       string
+}
+
+func (e *UpstreamStatusError) Error() string {
+	return fmt.Sprintf("notification: backend status %d: %s", e.StatusCode, e.Body)
+}
+
 // NotificationListResponse mirrors the cursor-paginated envelope returned by
 // the backend's GET /api/v2/notification endpoint.
 type NotificationListResponse struct {
@@ -236,6 +247,9 @@ func notifCheckStatus(resp *http.Response) error {
 		return ErrNotifNotFound
 	default:
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		return fmt.Errorf("notification: backend status %d: %s", resp.StatusCode, string(body))
+		return &UpstreamStatusError{
+			StatusCode: resp.StatusCode,
+			Body:       string(body),
+		}
 	}
 }

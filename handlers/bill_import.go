@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -158,9 +159,9 @@ func HandleImportBillsXLSX(w http.ResponseWriter, r *http.Request) {
 		}
 		var createErr error
 		if importType == billImportPurchase {
-			createErr = submitPurchaseImport(token, bill, items)
+			createErr = submitPurchaseImport(r.Context(), token, bill, items)
 		} else {
-			createErr = submitSalesImport(token, batchKey, index+1, bill, items)
+			createErr = submitSalesImport(r.Context(), token, batchKey, index+1, bill, items)
 		}
 		result := bulkImportLineResult{Index: index, OK: createErr == nil}
 		if createErr != nil {
@@ -473,7 +474,7 @@ func parseSheetFloat(value string) float64 {
 	return parsed
 }
 
-func submitSalesImport(token, batchKey string, row int, bill spreadsheetBill, products []spreadsheetProduct) error {
+func submitSalesImport(ctx context.Context, token, batchKey string, row int, bill spreadsheetBill, products []spreadsheetProduct) error {
 	items, total := importSalesItems(products)
 	effective := helpers.ToBackendDate(bill.values["date"])
 	if effective == "" {
@@ -505,10 +506,10 @@ func submitSalesImport(token, batchKey string, row int, bill spreadsheetBill, pr
 		BranchID:        branchID,
 	}
 	payload.PosID, payload.BillRequestID = importSaleIdentity(batchKey, row)
-	return postImportedBill(token, "/api/v2/bill", payload)
+	return postImportedBill(ctx, token, "/api/v2/bill", payload)
 }
 
-func submitPurchaseImport(token string, bill spreadsheetBill, products []spreadsheetProduct) error {
+func submitPurchaseImport(ctx context.Context, token string, bill spreadsheetBill, products []spreadsheetProduct) error {
 	items, total := importPurchaseItems(products)
 	effective := helpers.ToBackendDate(bill.values["date"])
 	if effective == "" {
@@ -530,7 +531,7 @@ func submitPurchaseImport(token string, bill spreadsheetBill, products []spreads
 		PaidAmount:             "0",
 		Attachments:            []string{},
 	}
-	return postImportedBill(token, "/api/v2/purchase_bill", payload)
+	return postImportedBill(ctx, token, "/api/v2/purchase_bill", payload)
 }
 
 func importSalesItems(products []spreadsheetProduct) ([]models.BillManualItem, float64) {
@@ -583,13 +584,16 @@ func importPaymentMethod(value string) int {
 	return 10
 }
 
-func postImportedBill(token, path string, payload interface{}) error {
+func postImportedBill(ctx context.Context, token, path string, payload interface{}) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return fmt.Errorf("prepare bill")
 	}
 	log.Printf("[bill import] POST %s payload: %s", path, string(body))
-	req, err := http.NewRequest(http.MethodPost, config.BackendDomain+path, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, config.BackendDomain+path, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("prepare request")
 	}

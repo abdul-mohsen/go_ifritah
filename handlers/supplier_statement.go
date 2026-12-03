@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/csv"
 	"fmt"
 	"net/http"
@@ -56,15 +57,15 @@ func parseSupplierIDs(raw string) []int {
 // round trips regardless of how many ids are requested) and fetches every
 // selected supplier's report in a single backend request via
 // helpers.FetchMultiSupplierReport, instead of one request per supplier.
-func loadSupplierStatementEntries(token string, ids []int, dateFrom, dateTo string) ([]supplierStatementEntry, error) {
-	reports, err := helpers.FetchMultiSupplierReport(token, ids, dateFrom, dateTo)
+func loadSupplierStatementEntries(ctx context.Context, token string, ids []int, dateFrom, dateTo string) ([]supplierStatementEntry, error) {
+	reports, err := helpers.FetchMultiSupplierReportContext(ctx, token, ids, dateFrom, dateTo)
 	if err != nil {
 		return nil, err
 	}
 
 	entries := make([]supplierStatementEntry, 0, len(ids))
 	for _, id := range ids {
-		supplier, found := findSupplierByID(token, strconv.Itoa(id))
+		supplier, found := findSupplierByID(ctx, token, strconv.Itoa(id))
 		if !found {
 			continue
 		}
@@ -106,7 +107,7 @@ func loadSupplierStatementForDownload(w http.ResponseWriter, r *http.Request) ([
 	}
 
 	dateFrom, dateTo := supplierReportDateRange(r)
-	entries, err := loadSupplierStatementEntries(token, ids, dateFrom, dateTo)
+	entries, err := loadSupplierStatementEntries(r.Context(), token, ids, dateFrom, dateTo)
 	if err != nil {
 		helpers.WriteErrorResponse(w, http.StatusInternalServerError, nil, msgSupplierReportFailed)
 		return nil, "", "", false

@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/csv"
 	"fmt"
 	"log"
@@ -29,7 +30,7 @@ func HandleExportInvoicesCSV(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	invoices, err := helpers.FetchAllInvoicesUnpaginated(token)
+	invoices, err := helpers.FetchAllInvoicesUnpaginatedContext(r.Context(), token)
 	if err != nil {
 		helpers.WriteErrorResponse(w, http.StatusInternalServerError, nil, "تعذر تحميل الفواتير")
 		return
@@ -70,7 +71,7 @@ func HandleExportProductsCSV(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	products, err := helpers.FetchProducts(token)
+	products, err := helpers.FetchProductsContext(r.Context(), token)
 	if err != nil {
 		helpers.WriteErrorResponse(w, http.StatusInternalServerError, nil, "تعذر تحميل المنتجات")
 		return
@@ -107,7 +108,7 @@ func HandleExportClientsCSV(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	clients, err := helpers.FetchClients(token)
+	clients, err := helpers.FetchClientsContext(r.Context(), token)
 	if err != nil {
 		helpers.WriteErrorResponse(w, http.StatusInternalServerError, nil, "تعذر تحميل العملاء")
 		return
@@ -134,7 +135,7 @@ func HandleExportSuppliersCSV(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	suppliers, err := helpers.FetchSuppliers(token)
+	suppliers, err := helpers.FetchSuppliersContext(r.Context(), token)
 	if err != nil {
 		helpers.WriteErrorResponse(w, http.StatusInternalServerError, nil, "تعذر تحميل الموردين")
 		return
@@ -189,14 +190,14 @@ func HandleExportPurchaseBillsXLSX(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	bills, err := helpers.FetchPurchaseBillsAll(token, 1, "", "")
+	bills, err := helpers.FetchPurchaseBillsAllContext(r.Context(), token, 1, "", "")
 	if err != nil {
 		log.Printf("[purchase-bills export] backend list fetch failed: %v", err)
 		helpers.WriteErrorResponse(w, http.StatusInternalServerError, nil, "تعذر تحميل فواتير المشتريات")
 		return
 	}
 
-	details, err := fetchPurchaseBillDetailsConcurrently(token, bills)
+	details, err := fetchPurchaseBillDetailsConcurrently(r.Context(), token, bills)
 	if err != nil {
 		log.Printf("[purchase-bills export] detail fetch failed: %v", err)
 		helpers.WriteErrorResponse(w, http.StatusInternalServerError, nil, "تعذر تحميل منتجات فواتير المشتريات")
@@ -246,7 +247,7 @@ type purchaseBillDetailResult struct {
 // parallelism (see exportDetailFetchConcurrency) instead of one at a time, so
 // exporting many bills doesn't multiply backend round-trip latency linearly.
 // Results preserve the input order regardless of completion order.
-func fetchPurchaseBillDetailsConcurrently(token string, bills []models.Invoice) ([]purchaseBillDetailResult, error) {
+func fetchPurchaseBillDetailsConcurrently(ctx context.Context, token string, bills []models.Invoice) ([]purchaseBillDetailResult, error) {
 	results := make([]purchaseBillDetailResult, len(bills))
 	sem := make(chan struct{}, exportDetailFetchConcurrency)
 	var wg sync.WaitGroup
@@ -256,7 +257,7 @@ func fetchPurchaseBillDetailsConcurrently(token string, bills []models.Invoice) 
 		go func(index, billID int) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			detail, products, manualProducts, extra, err := helpers.FetchPurchaseBillDetail(token, fmt.Sprintf("%d", billID))
+			detail, products, manualProducts, extra, err := helpers.FetchPurchaseBillDetailContext(ctx, token, fmt.Sprintf("%d", billID))
 			results[index] = purchaseBillDetailResult{detail: detail, products: products, manualProducts: manualProducts, extra: extra, err: err}
 		}(index, bill.ID)
 	}
@@ -390,12 +391,12 @@ func HandleExportSalesBillsXLSX(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	invoices, err := helpers.FetchAllInvoicesUnpaginated(token)
+	invoices, err := helpers.FetchAllInvoicesUnpaginatedContext(r.Context(), token)
 	if err != nil {
 		helpers.WriteErrorResponse(w, http.StatusInternalServerError, nil, "Unable to load sales bills")
 		return
 	}
-	workbook, err := buildSalesBillExportWorkbook(token, invoices, isArabic(token))
+	workbook, err := buildSalesBillExportWorkbookContext(r.Context(), token, invoices, isArabic(token))
 	if err != nil {
 		log.Printf("[sales-bills export] workbook build failed: %v", err)
 		helpers.WriteErrorResponse(w, http.StatusInternalServerError, nil, "Unable to create Excel workbook")
@@ -410,6 +411,10 @@ func HandleExportSalesBillsXLSX(w http.ResponseWriter, r *http.Request) {
 }
 
 func buildSalesBillExportWorkbook(token string, invoices []models.Invoice, arabic bool) (*excelize.File, error) {
+	return buildSalesBillExportWorkbookContext(context.Background(), token, invoices, arabic)
+}
+
+func buildSalesBillExportWorkbookContext(ctx context.Context, token string, invoices []models.Invoice, arabic bool) (*excelize.File, error) {
 	workbook := excelize.NewFile()
 	if err := workbook.SetSheetName("Sheet1", "Bills"); err != nil {
 		return nil, err
@@ -434,7 +439,7 @@ func buildSalesBillExportWorkbook(token string, invoices []models.Invoice, arabi
 	if err := workbook.SetRowStyle("Products", 1, 1, headerStyle); err != nil {
 		return nil, err
 	}
-	details, err := fetchSalesBillDetailsConcurrently(token, invoices)
+	details, err := fetchSalesBillDetailsConcurrently(ctx, token, invoices)
 	if err != nil {
 		return nil, err
 	}
@@ -482,7 +487,7 @@ type salesBillDetailResult struct {
 
 // fetchSalesBillDetailsConcurrently mirrors fetchPurchaseBillDetailsConcurrently
 // for sales invoices.
-func fetchSalesBillDetailsConcurrently(token string, invoices []models.Invoice) ([]salesBillDetailResult, error) {
+func fetchSalesBillDetailsConcurrently(ctx context.Context, token string, invoices []models.Invoice) ([]salesBillDetailResult, error) {
 	results := make([]salesBillDetailResult, len(invoices))
 	sem := make(chan struct{}, exportDetailFetchConcurrency)
 	var wg sync.WaitGroup
@@ -492,7 +497,7 @@ func fetchSalesBillDetailsConcurrently(token string, invoices []models.Invoice) 
 		go func(index, invoiceID int) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			detail, products, manualProducts, extra, err := helpers.FetchBillDetail(token, fmt.Sprintf("%d", invoiceID))
+			detail, products, manualProducts, extra, err := helpers.FetchBillDetailContext(ctx, token, fmt.Sprintf("%d", invoiceID))
 			results[index] = salesBillDetailResult{detail: detail, products: products, manualProducts: manualProducts, extra: extra, err: err}
 		}(index, invoice.ID)
 	}

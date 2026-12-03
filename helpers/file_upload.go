@@ -2,6 +2,7 @@ package helpers
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -48,7 +49,7 @@ func UploadPurchaseBillFiles(r *http.Request, token string) (*string, []string, 
 
 	var pdfLink *string
 	if files := r.MultipartForm.File["bill_pdf"]; len(files) > 0 {
-		ref, err := uploadPurchaseBillFile(files[0], token)
+		ref, err := uploadPurchaseBillFile(r.Context(), files[0], token)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -57,7 +58,7 @@ func UploadPurchaseBillFiles(r *http.Request, token string) (*string, []string, 
 
 	attachments := make([]string, 0, len(r.MultipartForm.File["documents"]))
 	for _, fileHeader := range r.MultipartForm.File["documents"] {
-		ref, err := uploadPurchaseBillFile(fileHeader, token)
+		ref, err := uploadPurchaseBillFile(r.Context(), fileHeader, token)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -67,7 +68,7 @@ func UploadPurchaseBillFiles(r *http.Request, token string) (*string, []string, 
 	return pdfLink, attachments, nil
 }
 
-func uploadPurchaseBillFile(fileHeader *multipart.FileHeader, token string) (string, error) {
+func uploadPurchaseBillFile(ctx context.Context, fileHeader *multipart.FileHeader, token string) (string, error) {
 	file, err := fileHeader.Open()
 	if err != nil {
 		return "", fmt.Errorf("open purchase bill attachment: %w", err)
@@ -87,7 +88,8 @@ func uploadPurchaseBillFile(fileHeader *multipart.FileHeader, token string) (str
 		return "", fmt.Errorf("finish purchase bill upload: %w", err)
 	}
 
-	req, err := http.NewRequest(
+	req, err := http.NewRequestWithContext(
+		ctx,
 		http.MethodPost,
 		config.BackendDomain+"/api/v2/upload",
 		bytes.NewReader(body.Bytes()),

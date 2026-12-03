@@ -1,6 +1,7 @@
 package helpers
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 
 	"afrita/config"
 	"afrita/models"
+	"afrita/observability"
 )
 
 const defaultAccessTokenTTL = 15 * time.Minute
@@ -45,7 +47,7 @@ func SaveTokenToFile(sessionID string, token *models.Token) error {
 		return fmt.Errorf("failed to write token file: %v", err)
 	}
 
-	log.Printf("✅ Token persisted to disk for session: %s (expires: %s)", sessionID, token.ExpiresAt.Format("2006-01-02 15:04:05"))
+	log.Printf("✅ Token persisted to disk (expires: %s)", token.ExpiresAt.Format("2006-01-02 15:04:05"))
 	return nil
 }
 
@@ -84,7 +86,7 @@ func DeleteTokenFile(sessionID string) error {
 		return fmt.Errorf("failed to delete token file: %v", err)
 	}
 
-	log.Printf("🗑️  Token file deleted for session: %s", sessionID)
+	log.Printf("🗑️  Token file deleted")
 	return nil
 }
 
@@ -186,7 +188,6 @@ func LoadPersistedTokens() {
 			config.SessionTokenExpiry[sessionID] = token.ExpiresAt
 			config.SessionTokensMutex.Unlock()
 			loadCount++
-			log.Printf("✅ Loaded persisted token for session: %s (expires: %s)", sessionID, token.ExpiresAt.Format("2006-01-02 15:04:05"))
 		} else {
 			// Delete expired token file
 			_ = DeleteTokenFile(sessionID)
@@ -279,11 +280,26 @@ func RefreshTokenIfNeeded(w http.ResponseWriter, r *http.Request, sessionID stri
 		return true
 	}
 
-	log.Printf("🔄 Token near expiry for session %s, attempting refresh...", sessionID)
+	log.Printf("🔄 Token near expiry, attempting refresh...")
 
-	// Try to refresh the token
-	refreshReq, _ := http.NewRequest("POST", config.BackendDomain+"/api/v2/refresh", nil)
+	ctx := context.Background()
+	if r != nil {
+		ctx = r.Context()
+	}
+
+	// Try to refresh the token (propagating request context and correlation ID)
+	refreshReq, err := http.NewRequestWithContext(ctx, http.MethodPost, config.BackendDomain+"/api/v2/refresh", nil)
+	if err != nil {
+		log.Printf("❌ Failed to build refresh request: %v", err)
+		return false
+	}
 	refreshReq.Header.Set("Authorization", "Bearer "+refreshToken)
+	if r != nil {
+		if reqID := r.Header.Get(observability.RequestIDHeader); reqID != "" {
+			refreshReq.Header.Set(observability.RequestIDHeader, reqID)
+		}
+	}
+	InjectCorrelationHeaders(refreshReq)
 
 	httpClient := HttpClient
 	refreshResp, err := httpClient.Do(refreshReq)
@@ -331,6 +347,6 @@ func RefreshTokenIfNeeded(w http.ResponseWriter, r *http.Request, sessionID stri
 		log.Printf("⚠️  Failed to persist refreshed token: %v", err)
 	}
 
-	log.Printf("✅ Token refreshed successfully for session: %s", sessionID)
+	log.Printf("✅ Token refreshed successfully")
 	return true
 }

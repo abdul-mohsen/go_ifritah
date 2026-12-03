@@ -2,37 +2,191 @@ package middleware
 
 import (
 	"compress/gzip"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
-	"io"
-	"log"
+	"log/slog"
 	"net/http"
+	"path"
 	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
+
+	"afrita/helpers"
+	"afrita/observability"
+
+	"github.com/gorilla/mux"
+	"go.opentelemetry.io/contrib/instrumentation/github.com/gorilla/mux/otelmux"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
 )
+
+const (
+	eventHTTPRequestCompleted = "http.request.completed"
+	eventHTTPPanicRecovered   = "http.panic_recovered"
+)
+
+type ctxKeyRequestObsState struct{}
+
+// requestObsState shares per-request trace, route, actor, and response-committed
+// state between outer LoggingMiddleware and inner otelmux/ObservabilityContext/Recovery.
+type requestObsState struct {
+	traceID  string
+	spanID   string
+	route    string
+	userID   string
+	userRole string
+	written  bool
+}
+
+func obsStateFromContext(ctx context.Context) *requestObsState {
+	if ctx == nil {
+		return nil
+	}
+	st, _ := ctx.Value(ctxKeyRequestObsState{}).(*requestObsState)
+	return st
+}
+
+// WrapRouter wires the full production HTTP middleware chain around router.
+//
+// Outer chain (runs for 100% of requests, including 404/405 /api/* probes and
+// Gorilla Mux cleanPath 301 redirects):
+//
+//	Recovery -> RequestID -> Logging -> SecurityHeaders -> RateLimit -> BodySizeLimit -> router
+//
+// Router chain (runs after route match so otelmux records low-cardinality route templates):
+//
+//	otelmux -> ObservabilityContext -> Recovery -> CSRF -> TokenRefresh -> Gzip -> handler
+func WrapRouter(router *mux.Router, serviceName string, notFound, methodNotAllowed http.HandlerFunc) http.Handler {
+	router.Use(
+		otelmux.Middleware(serviceName),
+		ObservabilityContextMiddleware,
+		RecoveryMiddleware,
+		CSRFMiddleware,
+		TokenRefreshMiddleware,
+		GzipMiddleware,
+	)
+
+	wrapFallback := func(h http.HandlerFunc) http.Handler {
+		var wrapped http.Handler = h
+		wrapped = RecoveryMiddleware(wrapped)
+		wrapped = ObservabilityContextMiddleware(wrapped)
+		wrapped = otelmux.Middleware(serviceName)(wrapped)
+		return wrapped
+	}
+	if notFound != nil {
+		router.NotFoundHandler = wrapFallback(notFound)
+	}
+	if methodNotAllowed != nil {
+		router.MethodNotAllowedHandler = wrapFallback(methodNotAllowed)
+	}
+
+	var handler http.Handler = router
+	handler = BodySizeLimitMiddleware(handler)
+	handler = RateLimitMiddleware(handler)
+	handler = SecurityHeadersMiddleware(handler)
+	handler = LoggingMiddleware(handler)
+	handler = RequestIDMiddleware(handler)
+	handler = RecoveryMiddleware(handler)
+	return handler
+}
+
+func matchedRouteTemplate(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	if current := mux.CurrentRoute(r); current != nil {
+		if tpl, err := current.GetPathTemplate(); err == nil && tpl != "" {
+			return tpl
+		}
+	}
+	return ""
+}
+
+func clientIPFromRequest(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	if forwarded := r.Header.Get("X-Forwarded-For"); forwarded != "" {
+		return strings.TrimSpace(strings.Split(forwarded, ",")[0])
+	}
+	return r.RemoteAddr
+}
 
 // ──────────────────────────────────────────────
 // Panic Recovery Middleware
 // ──────────────────────────────────────────────
 
-// RecoveryMiddleware catches panics from downstream handlers, logs the stack
-// trace, and returns a 500 error page instead of crashing the server.
+// RecoveryMiddleware catches panics from downstream handlers, emits a
+// structured JSON error log with stack trace and correlation IDs, records the
+// error on the active OTel span, and returns a 500 error page.
 func RecoveryMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if err := recover(); err != nil {
-				stack := debug.Stack()
-				reqID := r.Header.Get("X-Request-ID")
-				log.Printf("🔴 PANIC [%s] %s %s: %v\n%s", reqID, r.Method, r.URL.Path, err, stack)
+				stack := observability.RedactText(string(debug.Stack()))
+				ctx := r.Context()
+				reqID := observability.RequestIDFromContext(ctx)
+				if reqID == "" {
+					reqID = r.Header.Get(observability.RequestIDHeader)
+				}
+				userID := observability.UserIDFromContext(ctx)
+				userRole := observability.UserRoleFromContext(ctx)
+				if userID == "" && userRole == "" {
+					userID, userRole = helpers.GetActorFromRequest(r)
+				}
+				route := matchedRouteTemplate(r)
+				if route == "" {
+					if st := obsStateFromContext(ctx); st != nil && st.route != "" {
+						route = st.route
+					} else {
+						route = r.URL.Path
+					}
+				}
+				traceID := observability.TraceIDFromContext(ctx)
+				spanID := observability.SpanIDFromContext(ctx)
+				if st := obsStateFromContext(ctx); st != nil {
+					if traceID == "" {
+						traceID = st.traceID
+					}
+					if spanID == "" {
+						spanID = st.spanID
+					}
+				}
 
-				// Don't write if headers already sent
+				panicText := observability.RedactString(fmt.Sprint(err))
+				observability.RecordSpanError(ctx, fmt.Errorf("panic: %s", panicText), 0)
+
+				slog.Default().LogAttrs(ctx, slog.LevelError, "panic recovered",
+					slog.String("event_type", eventHTTPPanicRecovered),
+					slog.String("service", observability.ServiceName()),
+					slog.String("tenant_id", observability.TenantIDFromContext(ctx)),
+					slog.String("request_id", reqID),
+					slog.String("trace_id", traceID),
+					slog.String("span_id", spanID),
+					slog.String("user_id", userID),
+					slog.String("user_role", userRole),
+					slog.String("method", r.Method),
+					slog.String("route", route),
+					slog.String("path", observability.RedactString(r.URL.Path)),
+					slog.Int("status", http.StatusInternalServerError),
+					slog.String("client_ip", observability.RedactString(clientIPFromRequest(r))),
+					slog.String("panic", panicText),
+					slog.String("stack", stack),
+				)
+
+				// Don't write if headers already sent (check both direct wrapper
+				// and shared outer state so httpsnoop wrappers like otelmux work).
 				if rw, ok := w.(*loggingResponseWriter); ok && rw.written {
 					return
 				}
+				if st := obsStateFromContext(ctx); st != nil && st.written {
+					return
+				}
 
+				w.Header().Del("Content-Encoding")
 				w.Header().Set("Content-Type", "text/html; charset=utf-8")
 				w.WriteHeader(http.StatusInternalServerError)
 				fmt.Fprintf(w, `<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="utf-8"><title>500</title></head><body style="font-family:system-ui;text-align:center;padding:4rem;background:#111;color:#fff"><h1 style="font-size:3rem">500</h1><p style="font-size:1.2rem;color:#999">حدث خطأ في الخادم — يرجى المحاولة لاحقاً</p><a href="/dashboard" style="color:#3b82f6">العودة للوحة التحكم</a></body></html>`)
@@ -46,19 +200,67 @@ func RecoveryMiddleware(next http.Handler) http.Handler {
 // Request ID Middleware
 // ──────────────────────────────────────────────
 
-// RequestIDMiddleware injects a unique X-Request-ID header into every request
-// and response for distributed tracing.
+// RequestIDMiddleware injects a unique X-Request-ID header into every request,
+// response, and request context for distributed tracing and log correlation.
 func RequestIDMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		id := r.Header.Get("X-Request-ID")
+		id := strings.TrimSpace(observability.RedactString(r.Header.Get(observability.RequestIDHeader)))
 		if id == "" {
 			b := make([]byte, 8)
 			_, _ = rand.Read(b)
 			id = fmt.Sprintf("%x", b)
 		}
-		r.Header.Set("X-Request-ID", id)
-		w.Header().Set("X-Request-ID", id)
-		next.ServeHTTP(w, r)
+		r.Header.Set(observability.RequestIDHeader, id)
+		w.Header().Set(observability.RequestIDHeader, id)
+		ctx := observability.WithRequestID(r.Context(), id)
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+// ──────────────────────────────────────────────
+// Observability Context & Span Enrichment Middleware
+// ──────────────────────────────────────────────
+
+// ObservabilityContextMiddleware attaches authenticated actor metadata
+// (user_id, user_role) and low-cardinality route attributes to both r.Context()
+// and the active OpenTelemetry span without ever logging or storing secrets.
+func ObservabilityContextMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+		if observability.RequestIDFromContext(ctx) == "" {
+			if reqID := strings.TrimSpace(r.Header.Get(observability.RequestIDHeader)); reqID != "" {
+				ctx = observability.WithRequestID(ctx, reqID)
+			}
+		}
+
+		userID, userRole := helpers.GetActorFromRequest(r)
+		if userID != "" || userRole != "" {
+			ctx = observability.WithActor(ctx, userID, userRole)
+		}
+
+		tenantID := observability.TenantIDFromContext(ctx)
+		routeTemplate := matchedRouteTemplate(r)
+		observability.EnrichSpan(ctx, tenantID, userID, userRole, routeTemplate)
+
+		if st := obsStateFromContext(ctx); st != nil {
+			if tid := observability.TraceIDFromContext(ctx); tid != "" {
+				st.traceID = tid
+			}
+			if sid := observability.SpanIDFromContext(ctx); sid != "" {
+				st.spanID = sid
+			}
+			if routeTemplate != "" {
+				st.route = routeTemplate
+			}
+			if userID != "" {
+				st.userID = userID
+			}
+			if userRole != "" {
+				st.userRole = userRole
+			}
+		}
+
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
@@ -72,12 +274,16 @@ type loggingResponseWriter struct {
 	statusCode int
 	bytes      int
 	written    bool
+	state      *requestObsState
 }
 
 func (lrw *loggingResponseWriter) WriteHeader(code int) {
 	if !lrw.written {
 		lrw.statusCode = code
 		lrw.written = true
+		if lrw.state != nil {
+			lrw.state.written = true
+		}
 		lrw.ResponseWriter.WriteHeader(code)
 	}
 }
@@ -91,8 +297,12 @@ func (lrw *loggingResponseWriter) Write(b []byte) (int, error) {
 	return n, err
 }
 
-// LoggingMiddleware logs every request with method, path, status, duration, and IP.
-// Skips static asset requests to reduce noise.
+func (lrw *loggingResponseWriter) Unwrap() http.ResponseWriter {
+	return lrw.ResponseWriter
+}
+
+// LoggingMiddleware emits a structured JSON log line via log/slog for every
+// non-static HTTP request with trace, request, tenant, actor, and latency fields.
 func LoggingMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Skip logging static assets
@@ -102,28 +312,96 @@ func LoggingMiddleware(next http.Handler) http.Handler {
 		}
 
 		start := time.Now()
-		lrw := &loggingResponseWriter{ResponseWriter: w, statusCode: 200}
+		state := obsStateFromContext(r.Context())
+		if state == nil {
+			state = &requestObsState{}
+			r = r.WithContext(context.WithValue(r.Context(), ctxKeyRequestObsState{}, state))
+		}
+		lrw := &loggingResponseWriter{
+			ResponseWriter: w,
+			statusCode:     http.StatusOK,
+			state:          state,
+		}
 
 		next.ServeHTTP(lrw, r)
 
 		duration := time.Since(start)
-		reqID := r.Header.Get("X-Request-ID")
-		ip := r.RemoteAddr
-		if forwarded := r.Header.Get("X-Forwarded-For"); forwarded != "" {
-			ip = strings.Split(forwarded, ",")[0]
+		ctx := r.Context()
+
+		reqID := observability.RequestIDFromContext(ctx)
+		if reqID == "" {
+			reqID = r.Header.Get(observability.RequestIDHeader)
 		}
 
-		emoji := "✅"
-		if lrw.statusCode >= 400 {
-			emoji = "⚠️"
+		userID := state.userID
+		userRole := state.userRole
+		if userID == "" {
+			userID = observability.UserIDFromContext(ctx)
 		}
-		if lrw.statusCode >= 500 {
-			emoji = "🔴"
+		if userRole == "" {
+			userRole = observability.UserRoleFromContext(ctx)
+		}
+		if userID == "" && userRole == "" {
+			userID, userRole = helpers.GetActorFromRequest(r)
 		}
 
-		log.Printf("%s [%s] %s %s → %d (%s) %dB — %s",
-			emoji, reqID, r.Method, r.URL.Path,
-			lrw.statusCode, duration.Round(time.Millisecond), lrw.bytes, ip)
+		tenantID := observability.TenantIDFromContext(ctx)
+		routeTemplate := matchedRouteTemplate(r)
+		if routeTemplate == "" {
+			routeTemplate = state.route
+		}
+		route := routeTemplate
+		if route == "" {
+			route = r.URL.Path
+		}
+
+		traceID := state.traceID
+		spanID := state.spanID
+		if traceID == "" {
+			traceID = observability.TraceIDFromContext(ctx)
+		}
+		if spanID == "" {
+			spanID = observability.SpanIDFromContext(ctx)
+		}
+		// For pre-router responses (e.g. 429 rate-limit, 413 body limit, or
+		// Gorilla Mux cleanPath 301 redirects) where otelmux did not execute,
+		// still honor incoming W3C traceparent for log correlation.
+		if traceID == "" && r.Header.Get("traceparent") != "" {
+			extracted := otel.GetTextMapPropagator().Extract(ctx, propagation.HeaderCarrier(r.Header))
+			traceID = observability.TraceIDFromContext(extracted)
+			if spanID == "" {
+				spanID = observability.SpanIDFromContext(extracted)
+			}
+		}
+
+		// Ensure span attributes are populated even when LoggingMiddleware runs
+		// without ObservabilityContextMiddleware.
+		observability.EnrichSpan(ctx, tenantID, userID, userRole, routeTemplate)
+
+		level := slog.LevelInfo
+		if lrw.statusCode >= http.StatusInternalServerError {
+			level = slog.LevelError
+		} else if lrw.statusCode >= http.StatusBadRequest {
+			level = slog.LevelWarn
+		}
+
+		slog.Default().LogAttrs(ctx, level, "http request",
+			slog.String("event_type", eventHTTPRequestCompleted),
+			slog.String("service", observability.ServiceName()),
+			slog.String("tenant_id", tenantID),
+			slog.String("request_id", reqID),
+			slog.String("trace_id", traceID),
+			slog.String("span_id", spanID),
+			slog.String("user_id", userID),
+			slog.String("user_role", userRole),
+			slog.String("method", r.Method),
+			slog.String("route", route),
+			slog.String("path", observability.RedactString(r.URL.Path)),
+			slog.Int("status", lrw.statusCode),
+			slog.Int64("duration_ms", duration.Milliseconds()),
+			slog.Int("bytes", lrw.bytes),
+			slog.String("client_ip", observability.RedactString(clientIPFromRequest(r))),
+		)
 	})
 }
 
@@ -230,15 +508,16 @@ func RateLimitMiddleware(next http.Handler) http.Handler {
 			ip = strings.Split(forwarded, ",")[0]
 		}
 
-		path := r.URL.Path
+		rawPath := r.URL.Path
+		cleanPath := path.Clean(rawPath)
 		var allowed bool
 
 		switch {
-		case path == "/login" && r.Method == "POST":
+		case (rawPath == "/login" || cleanPath == "/login") && r.Method == http.MethodPost:
 			// Login: 5 attempts per minute (burst 5, refill ~0.083/sec)
 			allowed = loginLimiter.allow(ip, 5, 5.0/60.0)
-		case strings.HasPrefix(path, "/api/"):
-			// API endpoints: 60 per minute (burst 60, refill 1/sec)
+		case strings.HasPrefix(rawPath, "/api/") || strings.HasPrefix(cleanPath, "/api/"):
+			// API endpoints (including 404/405 probes): 60 per minute (burst 60, refill 1/sec)
 			allowed = apiLimiter.allow(ip, 60, 1.0)
 		default:
 			allowed = true
@@ -294,20 +573,66 @@ func GzipMiddleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		defer gz.Close()
 
-		gw := gzipResponseWriter{ResponseWriter: w, Writer: gz}
+		gw := &gzipResponseWriter{ResponseWriter: w, writer: gz}
+		completed := false
+		defer func() {
+			if !completed && !gw.wroteHeader && !gw.wroteBody {
+				// Unwinding from a panic before anything was written: strip
+				// gzip headers and skip gz.Close() so we don't commit an empty
+				// 200 OK gzip stream before RecoveryMiddleware writes 500.
+				w.Header().Del("Content-Encoding")
+				w.Header().Del("Vary")
+				return
+			}
+			if gw.wroteBody {
+				_ = gz.Close()
+				return
+			}
+			if !gw.wroteHeader {
+				w.Header().Del("Content-Encoding")
+				w.Header().Del("Vary")
+				return
+			}
+			if completed && gw.statusCode >= http.StatusOK && gw.statusCode != http.StatusNoContent && gw.statusCode != http.StatusNotModified {
+				_ = gz.Close()
+			}
+		}()
+
 		next.ServeHTTP(gw, r)
+		completed = true
 	})
 }
 
 type gzipResponseWriter struct {
 	http.ResponseWriter
-	io.Writer
+	writer      *gzip.Writer
+	wroteHeader bool
+	wroteBody   bool
+	statusCode  int
 }
 
-func (w gzipResponseWriter) Write(b []byte) (int, error) {
-	return w.Writer.Write(b)
+func (gw *gzipResponseWriter) WriteHeader(code int) {
+	if !gw.wroteHeader {
+		gw.wroteHeader = true
+		gw.statusCode = code
+		if code < http.StatusOK || code == http.StatusNoContent || code == http.StatusNotModified {
+			gw.ResponseWriter.Header().Del("Content-Encoding")
+		}
+		gw.ResponseWriter.WriteHeader(code)
+	}
+}
+
+func (gw *gzipResponseWriter) Write(b []byte) (int, error) {
+	if !gw.wroteHeader {
+		gw.WriteHeader(http.StatusOK)
+	}
+	gw.wroteBody = true
+	return gw.writer.Write(b)
+}
+
+func (gw *gzipResponseWriter) Unwrap() http.ResponseWriter {
+	return gw.ResponseWriter
 }
 
 // csrfExemptPaths are public routes that don't need CSRF validation.
@@ -383,8 +708,11 @@ func CSRFMiddleware(next http.Handler) http.Handler {
 				}
 
 				if headerToken != csrfToken {
-					log.Printf("⚠️  CSRF validation failed for %s %s (expected=%s, got=%s)",
-						r.Method, r.URL.Path, csrfToken[:8]+"...", safePrefix(headerToken, 8))
+					slog.WarnContext(r.Context(), "csrf validation failed",
+						"method", r.Method,
+						"path", observability.RedactString(r.URL.Path),
+						"csrf_header_present", headerToken != "",
+					)
 					w.Header().Set("Content-Type", "application/json")
 					w.WriteHeader(http.StatusForbidden)
 					_, _ = w.Write([]byte(`{"error":"CSRF token validation failed - انتهت صلاحية الجلسة، يرجى تحديث الصفحة"}`))
@@ -395,12 +723,4 @@ func CSRFMiddleware(next http.Handler) http.Handler {
 
 		next.ServeHTTP(w, r)
 	})
-}
-
-// safePrefix returns the first n chars of a string, or the full string if shorter.
-func safePrefix(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "..."
 }

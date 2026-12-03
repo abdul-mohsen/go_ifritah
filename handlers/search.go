@@ -32,7 +32,7 @@ func HandleVerifyVIN(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	req, _ := http.NewRequest("GET", config.BackendDomain+"/api/v2/vin/car/csv/"+url.PathEscape(vin), nil)
+	req, _ := http.NewRequestWithContext(r.Context(), http.MethodGet, config.BackendDomain+"/api/v2/vin/car/csv/"+url.PathEscape(vin), nil)
 	resp, err := helpers.DoAuthedRequest(req, token)
 	if err != nil {
 		helpers.WriteErrorResponse(w, http.StatusInternalServerError, nil, "")
@@ -84,9 +84,9 @@ func HandlePartsSearchResults(w http.ResponseWriter, r *http.Request) {
 	var req *http.Request
 	payload, _ := json.Marshal(map[string]string{"query": query})
 	if vin != "" {
-		req, _ = http.NewRequest("POST", config.BackendDomain+"/api/v2/vin/part/"+url.PathEscape(vin), bytes.NewBuffer(payload))
+		req, _ = http.NewRequestWithContext(r.Context(), http.MethodPost, config.BackendDomain+"/api/v2/vin/part/"+url.PathEscape(vin), bytes.NewBuffer(payload))
 	} else {
-		req, _ = http.NewRequest("POST", config.BackendDomain+"/api/v2/part/", bytes.NewBuffer(payload))
+		req, _ = http.NewRequestWithContext(r.Context(), http.MethodPost, config.BackendDomain+"/api/v2/part/", bytes.NewBuffer(payload))
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := helpers.DoAuthedRequest(req, token)
@@ -131,7 +131,7 @@ func HandlePartsSearchJSON(w http.ResponseWriter, r *http.Request) {
 
 	query := r.FormValue("query")
 	payload, _ := json.Marshal(map[string]string{"query": query})
-	req, _ := http.NewRequest("POST", config.BackendDomain+"/api/v2/part/", bytes.NewBuffer(payload))
+	req, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, config.BackendDomain+"/api/v2/part/", bytes.NewBuffer(payload))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := helpers.DoAuthedRequest(req, token)
 	if err != nil {
@@ -163,7 +163,7 @@ func HandleProductsSearchJSON(w http.ResponseWriter, r *http.Request) {
 
 	// Search is 100% backend-driven: forward the query to the BE products
 	// list endpoint and trust whatever it returns (top 50).
-	products, err := helpers.FetchProductsList(token, helpers.ListOpts{
+	products, err := helpers.FetchProductsListContext(r.Context(), token, helpers.ListOpts{
 		Page:    0,
 		PerPage: 50,
 		Query:   query,
@@ -231,7 +231,7 @@ func HandleCarsSearchResults(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	req, _ := http.NewRequest("GET", config.BackendDomain+"/api/v2/cars/search?query="+url.QueryEscape(query), nil)
+	req, _ := http.NewRequestWithContext(r.Context(), http.MethodGet, config.BackendDomain+"/api/v2/cars/search?query="+url.QueryEscape(query), nil)
 	resp, err := helpers.DoAuthedRequest(req, token)
 	if err != nil {
 		helpers.WriteErrorResponse(w, http.StatusInternalServerError, nil, "")

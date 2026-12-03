@@ -73,7 +73,7 @@ func HandleOrders(w http.ResponseWriter, r *http.Request) {
 
 	query := r.URL.Query().Get("q")
 
-	orders, err := helpers.FetchOrdersList(token, helpers.ListOpts{
+	orders, err := helpers.FetchOrdersListContext(r.Context(), token, helpers.ListOpts{
 		Page:    0,
 		PerPage: 10000,
 		Query:   query,
@@ -181,7 +181,7 @@ func HandleCreateOrder(w http.ResponseWriter, r *http.Request) {
 	jsonPayload, _ := json.Marshal(payload)
 	log.Printf("[CREATE ORDER] Payload: %s", helpers.SanitizeForLog(string(jsonPayload)))
 
-	req, _ := http.NewRequest("POST", config.BackendDomain+"/api/v2/order", bytes.NewBuffer(jsonPayload))
+	req, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, config.BackendDomain+"/api/v2/order", bytes.NewBuffer(jsonPayload))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := helpers.DoAuthedRequest(req, token)
 	if err != nil {
@@ -210,7 +210,7 @@ func HandleDeleteOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	req, _ := http.NewRequest("DELETE", config.BackendDomain+"/api/v2/order/"+id, nil)
+	req, _ := http.NewRequestWithContext(r.Context(), http.MethodDelete, config.BackendDomain+"/api/v2/order/"+id, nil)
 	resp, err := helpers.DoAuthedRequest(req, token)
 	if err != nil {
 		helpers.WriteErrorResponse(w, http.StatusInternalServerError, nil, "")
@@ -231,7 +231,7 @@ func HandleOrderDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	raw, err := helpers.FetchOrderDetail(token, id)
+	raw, err := helpers.FetchOrderDetailContext(r.Context(), token, id)
 	if err != nil {
 		log.Printf("[ORDER DETAIL] fetch error: %v", err)
 		helpers.WriteErrorResponse(w, http.StatusInternalServerError, nil, "فشل في تحميل بيانات الطلب")
@@ -299,7 +299,7 @@ func HandleEditOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	raw, err := helpers.FetchOrderDetail(token, id)
+	raw, err := helpers.FetchOrderDetailContext(r.Context(), token, id)
 	if err != nil {
 		log.Printf("[EDIT ORDER] fetch error: %v", err)
 		helpers.WriteErrorResponse(w, http.StatusInternalServerError, nil, "فشل في تحميل بيانات الطلب")
@@ -343,7 +343,7 @@ func HandleUpdateOrder(w http.ResponseWriter, r *http.Request) {
 	}
 
 	jsonPayload, _ := json.Marshal(payload)
-	req, _ := http.NewRequest("PUT", config.BackendDomain+"/api/v2/order/"+id, bytes.NewBuffer(jsonPayload))
+	req, _ := http.NewRequestWithContext(r.Context(), http.MethodPut, config.BackendDomain+"/api/v2/order/"+id, bytes.NewBuffer(jsonPayload))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := helpers.DoAuthedRequest(req, token)
 	if err != nil {

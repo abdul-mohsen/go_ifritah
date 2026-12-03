@@ -204,8 +204,11 @@ var allSettingsKeys = []string{
 
 // loadSettingsFromBackend fetches settings from GET /api/v2/settings
 // and merges them into the in-memory store.
-func loadSettingsFromBackend(sessionID, token string) {
-	req, _ := http.NewRequest("GET", config.BackendDomain+"/api/v2/settings", nil)
+func loadSettingsFromBackend(ctx context.Context, sessionID, token string) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, config.BackendDomain+"/api/v2/settings", nil)
 	resp, err := helpers.DoAuthedRequest(req, token)
 	if err != nil {
 		log.Printf("[SETTINGS] Failed to fetch from backend: %v", err)
@@ -239,16 +242,19 @@ func loadSettingsFromBackend(sessionID, token string) {
 	log.Printf("[SETTINGS] Loaded %d categories from backend", len(result.Data))
 
 	// Also load notification config (separate endpoint, structured payload).
-	overlayNotificationConfigIntoSettings(sessionID, token)
+	overlayNotificationConfigIntoSettings(ctx, sessionID, token)
 }
 
 // overlayNotificationConfigIntoSettings calls /api/v2/notification/config and
 // projects its fields onto the flat settings map so the settings page renders
 // the same source of truth as the notification system.
-func overlayNotificationConfigIntoSettings(sessionID, token string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func overlayNotificationConfigIntoSettings(ctx context.Context, sessionID, token string) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	cfg, err := helpers.GetNotificationConfig(ctx, token)
+	cfg, err := helpers.GetNotificationConfig(reqCtx, token)
 	if err != nil {
 		log.Printf("[SETTINGS] notification config fetch failed: %v", err)
 		return
@@ -265,20 +271,23 @@ func overlayNotificationConfigIntoSettings(sessionID, token string) {
 
 // ensureSettingsLoaded loads persisted settings once for the current frontend
 // session. The session key remains stable when the access token is refreshed.
-func ensureSettingsLoaded(sessionID, token string) {
+func ensureSettingsLoaded(ctx context.Context, sessionID, token string) {
 	ts := storeForSession(sessionID, token)
 	ts.mu.RLock()
 	loaded := ts.loaded
 	ts.mu.RUnlock()
 	if !loaded {
-		loadSettingsFromBackend(sessionID, token)
+		loadSettingsFromBackend(ctx, sessionID, token)
 	}
 }
 
 // saveSettingsToBackend sends changed settings to PUT /api/v2/settings
 // grouped by category. Returns a non-nil error if any category failed so the
 // caller can surface the failure to the user instead of pretending to succeed.
-func saveSettingsToBackend(token string, settings map[string]string) error {
+func saveSettingsToBackend(ctx context.Context, token string, settings map[string]string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	// Group settings by category
 	categories := map[string]map[string]string{}
 	for key, value := range settings {
@@ -304,7 +313,7 @@ func saveSettingsToBackend(token string, settings map[string]string) error {
 		}
 		body, _ := json.Marshal(payload)
 
-		req, _ := http.NewRequest("PUT", config.BackendDomain+"/api/v2/settings", bytes.NewBuffer(body))
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPut, config.BackendDomain+"/api/v2/settings", bytes.NewBuffer(body))
 		req.Header.Set("Content-Type", "application/json")
 		resp, err := helpers.DoAuthedRequest(req, token)
 		if err != nil {
@@ -329,13 +338,13 @@ func saveSettingsToBackend(token string, settings map[string]string) error {
 
 	// Mirror notification-relevant keys into the structured /notification/config
 	// endpoint so the low-stock generator sees them.
-	mirrorNotificationConfig(token, settings)
+	mirrorNotificationConfig(ctx, token, settings)
 	return firstErr
 }
 
 // mirrorNotificationConfig forwards the subset of the saved settings that
 // drive the low-stock generator and per-channel toggles.
-func mirrorNotificationConfig(token string, settings map[string]string) {
+func mirrorNotificationConfig(ctx context.Context, token string, settings map[string]string) {
 	partial := map[string]any{}
 	if v, ok := settings["low_stock_threshold"]; ok && v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
@@ -354,9 +363,12 @@ func mirrorNotificationConfig(token string, settings map[string]string) {
 	if len(partial) == 0 {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	if _, err := helpers.UpdateNotificationConfig(ctx, token, partial); err != nil {
+	if _, err := helpers.UpdateNotificationConfig(reqCtx, token, partial); err != nil {
 		log.Printf("[SETTINGS] notification config sync failed: %v", err)
 	}
 }
@@ -384,18 +396,19 @@ func HandleSettingsPage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Load settings from backend on first access (or refresh)
+	ctx := r.Context()
 	sessionID := helpers.GetSessionIDFromRequest(r)
-	loadSettingsFromBackend(sessionID, token)
+	loadSettingsFromBackend(ctx, sessionID, token)
 
-	branches, _ := helpers.FetchBranches(token)
-	stores, _ := helpers.FetchStores(token)
+	branches, _ := helpers.FetchBranchesContext(ctx, token)
+	stores, _ := helpers.FetchStoresContext(ctx, token)
 	settings := getSettingsForSession(sessionID, token)
 
 	// Load ZATCA config per branch
 	zatcaByBranch := map[int]map[string]string{}
 	zatcaStatusByBranch := map[int]int{}
 	for _, b := range branches {
-		status, err := FetchZatcaConfigForBranch(sessionID, b.ID)
+		status, err := FetchZatcaConfigForBranchContext(ctx, sessionID, b.ID)
 		if err == nil {
 			zatcaByBranch[b.ID] = status.Config
 			zatcaStatusByBranch[b.ID] = status.ZatcaStatus
@@ -458,7 +471,7 @@ func HandleSaveSettings(w http.ResponseWriter, r *http.Request) {
 	// Persist to backend SYNCHRONOUSLY — a fire-and-forget goroutine would let
 	// us flash "saved" even when every PUT returns 500. Surface the failure
 	// to the user instead of lying to them.
-	if err := saveSettingsToBackend(token, newSettings); err != nil {
+	if err := saveSettingsToBackend(r.Context(), token, newSettings); err != nil {
 		log.Printf("[SETTINGS] save failed: %v", err)
 		for _, cached := range settingsStores(sessionID, token) {
 			cached.mu.Lock()

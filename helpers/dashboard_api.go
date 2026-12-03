@@ -1,6 +1,7 @@
 package helpers
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -302,22 +303,26 @@ type DashboardAPIComparePeriod struct {
 
 // ─── fetcher ────────────────────────────────────────────────────────
 
-func dashboardGet(token, path string, query url.Values, out any) error {
+func dashboardGetContext(ctx context.Context, token, path string, query url.Values, out any) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+
 	target := config.BackendDomain + path
 	if len(query) > 0 {
 		target += "?" + query.Encode()
 	}
 	log.Printf("🔵 [API REQUEST] GET %s", target)
 
-	req, err := http.NewRequest("GET", target, nil)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, target, nil)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/json")
 
-	client := &http.Client{Timeout: 15 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := DoAuthedRequest(req, token)
 	if err != nil {
 		return err
 	}
@@ -336,6 +341,11 @@ func dashboardGet(token, path string, query url.Values, out any) error {
 
 // FetchDashboardSummary calls GET /api/v2/dashboard with optional filters.
 func FetchDashboardSummary(token, stateFilter, startDate, endDate string, months int) (*DashboardAPIResponse, error) {
+	return FetchDashboardSummaryContext(context.Background(), token, stateFilter, startDate, endDate, months)
+}
+
+// FetchDashboardSummaryContext calls GET /api/v2/dashboard propagating ctx.
+func FetchDashboardSummaryContext(ctx context.Context, token, stateFilter, startDate, endDate string, months int) (*DashboardAPIResponse, error) {
 	q := url.Values{}
 	if stateFilter != "" {
 		q.Set("state", stateFilter)
@@ -350,7 +360,7 @@ func FetchDashboardSummary(token, stateFilter, startDate, endDate string, months
 		q.Set("months", fmt.Sprintf("%d", months))
 	}
 	var out DashboardAPIResponse
-	if err := dashboardGet(token, "/api/v2/dashboard", q, &out); err != nil {
+	if err := dashboardGetContext(ctx, token, "/api/v2/dashboard", q, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -358,6 +368,11 @@ func FetchDashboardSummary(token, stateFilter, startDate, endDate string, months
 
 // FetchDashboardAnalytics calls GET /api/v2/dashboard/analytics.
 func FetchDashboardAnalytics(token, startDate, endDate string, months int) (*DashboardAnalyticsAPIResponse, error) {
+	return FetchDashboardAnalyticsContext(context.Background(), token, startDate, endDate, months)
+}
+
+// FetchDashboardAnalyticsContext calls GET /api/v2/dashboard/analytics propagating ctx.
+func FetchDashboardAnalyticsContext(ctx context.Context, token, startDate, endDate string, months int) (*DashboardAnalyticsAPIResponse, error) {
 	q := url.Values{}
 	if startDate != "" {
 		q.Set("start_date", startDate)
@@ -369,7 +384,7 @@ func FetchDashboardAnalytics(token, startDate, endDate string, months int) (*Das
 		q.Set("months", fmt.Sprintf("%d", months))
 	}
 	var out DashboardAnalyticsAPIResponse
-	if err := dashboardGet(token, "/api/v2/dashboard/analytics", q, &out); err != nil {
+	if err := dashboardGetContext(ctx, token, "/api/v2/dashboard/analytics", q, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -377,13 +392,18 @@ func FetchDashboardAnalytics(token, startDate, endDate string, months int) (*Das
 
 // FetchDashboardCompareData calls GET /api/v2/dashboard/compare.
 func FetchDashboardCompareData(token, aStart, aEnd, bStart, bEnd string) (*DashboardCompareAPIResponse, error) {
+	return FetchDashboardCompareDataContext(context.Background(), token, aStart, aEnd, bStart, bEnd)
+}
+
+// FetchDashboardCompareDataContext calls GET /api/v2/dashboard/compare propagating ctx.
+func FetchDashboardCompareDataContext(ctx context.Context, token, aStart, aEnd, bStart, bEnd string) (*DashboardCompareAPIResponse, error) {
 	q := url.Values{}
 	q.Set("a_start", aStart)
 	q.Set("a_end", aEnd)
 	q.Set("b_start", bStart)
 	q.Set("b_end", bEnd)
 	var out DashboardCompareAPIResponse
-	if err := dashboardGet(token, "/api/v2/dashboard/compare", q, &out); err != nil {
+	if err := dashboardGetContext(ctx, token, "/api/v2/dashboard/compare", q, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

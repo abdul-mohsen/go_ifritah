@@ -2,7 +2,8 @@ package main
 
 import (
 	"context"
-	"log"
+	"errors"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -14,17 +15,25 @@ import (
 	"afrita/helpers"
 	"afrita/middleware"
 	"afrita/models"
+	"afrita/observability"
 
 	"github.com/gorilla/mux"
 )
 
 func main() {
 	config.Initialize()
+
+	shutdownObs, err := observability.Init(context.Background())
+	if err != nil {
+		slog.Warn("observability init returned error; continuing fail-open", "error", observability.RedactString(err.Error()))
+	}
+
 	config.LoadTemplates()
 	helpers.LoadPersistedTokens()
 	go helpers.PeriodicTokenCleanup()
 
 	router := mux.NewRouter()
+	serviceName := observability.ServiceName()
 
 	// RBAC helper functions — wrap handlers with permission/role checks
 	protect := func(resource, action string, h http.HandlerFunc) http.HandlerFunc {
@@ -252,23 +261,14 @@ func main() {
 	router.HandleFunc("/dashboard/suppliers/{id}/update", protect("suppliers", "edit", handlers.HandleUpdateSupplier)).Methods("POST")
 	router.HandleFunc("/dashboard/suppliers/{id}/delete", protect("suppliers", "delete", handlers.HandleDeleteSupplier)).Methods("POST")
 
-	// Custom error pages
-	router.NotFoundHandler = http.HandlerFunc(handlers.HandleNotFound)
-	router.MethodNotAllowedHandler = http.HandlerFunc(handlers.HandleMethodNotAllowed)
+	slog.Info("server listening",
+		"addr", "http://localhost:"+config.AppPort,
+		"port", config.AppPort,
+		"app_version", config.AppVersion,
+	)
 
-	log.Printf("✅ Server listening on http://localhost:%s", config.AppPort)
-
-	// Apply middleware chain (outermost runs first):
-	// Recovery → RequestID → Logging → SecurityHeaders → RateLimit → BodySizeLimit → CSRF → TokenRefresh → Gzip
-	handler := middleware.GzipMiddleware(router)
-	handler = middleware.TokenRefreshMiddleware(handler)
-	handler = middleware.CSRFMiddleware(handler)
-	handler = middleware.BodySizeLimitMiddleware(handler)
-	handler = middleware.RateLimitMiddleware(handler)
-	handler = middleware.SecurityHeadersMiddleware(handler)
-	handler = middleware.LoggingMiddleware(handler)
-	handler = middleware.RequestIDMiddleware(handler)
-	handler = middleware.RecoveryMiddleware(handler)
+	// Wire full observability + security + rate-limit + router middleware chain.
+	handler := middleware.WrapRouter(router, serviceName, handlers.HandleNotFound, handlers.HandleMethodNotAllowed)
 
 	server := &http.Server{
 		Addr:         ":" + config.AppPort,
@@ -278,22 +278,36 @@ func main() {
 		IdleTimeout:  120 * time.Second,
 	}
 
-	// Graceful shutdown
+	// Graceful shutdown: drain HTTP connections, then flush OpenTelemetry spans.
+	shutdownDone := make(chan struct{})
 	go func() {
+		defer close(shutdownDone)
 		sigChan := make(chan os.Signal, 1)
 		signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
 		sig := <-sigChan
-		log.Printf("🛑 Received signal %v, shutting down gracefully...", sig)
+		slog.Info("received shutdown signal; shutting down gracefully", "signal", sig.String())
 
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 
 		if err := server.Shutdown(ctx); err != nil {
-			log.Printf("❌ Graceful shutdown failed: %v", err)
+			slog.Error("graceful server shutdown failed", "error", observability.RedactString(err.Error()))
 		} else {
-			log.Println("✅ Server stopped gracefully")
+			slog.Info("server stopped gracefully")
+		}
+		if shutdownObs != nil {
+			if err := shutdownObs(ctx); err != nil {
+				slog.Error("observability shutdown failed", "error", observability.RedactString(err.Error()))
+			}
 		}
 	}()
 
-	log.Fatal(server.ListenAndServe())
+	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		slog.Error("server exited unexpectedly", "error", observability.RedactString(err.Error()))
+		if shutdownObs != nil {
+			_ = shutdownObs(context.Background())
+		}
+		os.Exit(1)
+	}
+	<-shutdownDone
 }

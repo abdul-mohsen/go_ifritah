@@ -1,10 +1,11 @@
 package middleware
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"afrita/config"
 	"afrita/helpers"
 	"afrita/models"
+	"afrita/observability"
 )
 
 // TokenRefreshMiddleware automatically refreshes expired tokens on 401 responses
@@ -26,7 +28,10 @@ func TokenRefreshMiddleware(next http.Handler) http.Handler {
 		// Get session ID from cookie
 		cookie, err := r.Cookie("session_id")
 		if err != nil {
-			log.Printf("🔍 [AUTH] %s %s — no session_id cookie (err=%v)", r.Method, helpers.SanitizeForLog(r.URL.Path), err)
+			slog.DebugContext(r.Context(), "auth middleware: no session cookie",
+				"method", r.Method,
+				"path", observability.RedactString(r.URL.Path),
+			)
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -40,15 +45,18 @@ func TokenRefreshMiddleware(next http.Handler) http.Handler {
 		expiry, hasExpiry := config.SessionTokenExpiry[sessionID]
 		config.SessionTokensMutex.RUnlock()
 
-		log.Printf("🔍 [AUTH] %s %s session=%s hasAccess=%v hasRefresh=%v expiry=%v idleSinceExpiry=%v",
-			r.Method, helpers.SanitizeForLog(r.URL.Path), helpers.SanitizeForLog(sessionID[:min(8, len(sessionID))]),
-			hasAccess, hasRefresh,
-			hasExpiry, func() string {
-				if !hasExpiry {
-					return "n/a"
-				}
-				return time.Since(expiry).Round(time.Second).String()
-			}())
+		idleSinceExpiry := "n/a"
+		if hasExpiry {
+			idleSinceExpiry = time.Since(expiry).Round(time.Second).String()
+		}
+		slog.DebugContext(r.Context(), "auth middleware: session lookup",
+			"method", r.Method,
+			"path", observability.RedactString(r.URL.Path),
+			"has_access", hasAccess,
+			"has_refresh", hasRefresh,
+			"has_expiry", hasExpiry,
+			"idle_since_expiry", idleSinceExpiry,
+		)
 
 		if !hasAccess {
 			// No access token — try refresh if we have a refresh token
@@ -57,16 +65,17 @@ func TokenRefreshMiddleware(next http.Handler) http.Handler {
 			config.SessionTokensMutex.RUnlock()
 
 			if hasRefresh && refreshToken != "" {
-				log.Printf("🔄 No access token but have refresh token, attempting refresh for session: %s", helpers.SanitizeForLog(sessionID))
+				slog.InfoContext(r.Context(), "attempting token refresh without access token")
 				wrapper := &responseWrapper{
 					ResponseWriter: w,
+					ctx:            r.Context(),
 					sessionID:      sessionID,
 					refreshToken:   refreshToken,
 					hasRefresh:     true,
 					originalPath:   r.URL.RequestURI(),
 				}
 				if wrapper.attemptTokenRefresh() {
-					log.Printf("✅ Token refreshed (no access token path) for session: %s", helpers.SanitizeForLog(sessionID))
+					slog.InfoContext(r.Context(), "token refreshed (no access token path)")
 					if r.Header.Get("HX-Request") == "true" {
 						w.Header().Set("HX-Redirect", r.URL.RequestURI())
 						w.WriteHeader(http.StatusOK)
@@ -75,7 +84,7 @@ func TokenRefreshMiddleware(next http.Handler) http.Handler {
 					}
 					return
 				}
-				log.Printf("❌ Refresh failed (no access token path) for session: %s", helpers.SanitizeForLog(sessionID))
+				slog.WarnContext(r.Context(), "token refresh failed (no access token path)")
 			}
 
 			// No refresh token or refresh failed — let the handler deal with it
@@ -86,6 +95,7 @@ func TokenRefreshMiddleware(next http.Handler) http.Handler {
 		// Create a response wrapper to capture 401 errors
 		wrapper := &responseWrapper{
 			ResponseWriter: w,
+			ctx:            r.Context(),
 			sessionID:      sessionID,
 			accessToken:    accessToken,
 			refreshToken:   refreshToken,
@@ -135,6 +145,7 @@ func TokenRefreshMiddleware(next http.Handler) http.Handler {
 // responseWrapper wraps http.ResponseWriter to detect and handle 401 responses
 type responseWrapper struct {
 	http.ResponseWriter
+	ctx                context.Context
 	sessionID          string
 	accessToken        string
 	refreshToken       string
@@ -151,10 +162,10 @@ func (rw *responseWrapper) WriteHeader(statusCode int) {
 
 	// If we get a 401 Unauthorized, try to refresh the token
 	if statusCode == http.StatusUnauthorized && rw.hasRefresh && rw.refreshToken != "" {
-		log.Printf("🔄 Detected 401 Unauthorized, attempting token refresh for session: %s", helpers.SanitizeForLog(rw.sessionID))
+		slog.InfoContext(rw.requestContext(), "detected 401 unauthorized; attempting token refresh")
 
 		if rw.attemptTokenRefresh() {
-			log.Printf("✅ Token refreshed successfully for session: %s — marking for redirect", helpers.SanitizeForLog(rw.sessionID))
+			slog.InfoContext(rw.requestContext(), "token refreshed successfully; marking for redirect")
 			// Clear any pending headers set by the failed handler (e.g. cookie
 			// deletion from HandleUnauthorized, HX-Redirect to login page).
 			// Otherwise the browser would drop the session cookie and follow
@@ -169,7 +180,7 @@ func (rw *responseWrapper) WriteHeader(statusCode int) {
 			return
 		}
 
-		log.Printf("❌ Token refresh failed for session: %s, redirecting to login", helpers.SanitizeForLog(rw.sessionID))
+		slog.WarnContext(rw.requestContext(), "token refresh failed; redirecting to login")
 		rw.needsLoginRedirect = true
 		return
 	}
@@ -189,39 +200,49 @@ func (rw *responseWrapper) Write(b []byte) (int, error) {
 	return rw.ResponseWriter.Write(b)
 }
 
+func (rw *responseWrapper) requestContext() context.Context {
+	if rw.ctx != nil {
+		return rw.ctx
+	}
+	return context.Background()
+}
+
 // attemptTokenRefresh tries to refresh the access token using the refresh token
 func (rw *responseWrapper) attemptTokenRefresh() bool {
-	// Request new access token using refresh token
-	refreshReq, err := http.NewRequest("POST", config.BackendDomain+"/api/v2/refresh", nil)
+	ctx := rw.requestContext()
+	// Request new access token using refresh token (propagating traceparent + X-Request-ID)
+	refreshReq, err := http.NewRequestWithContext(ctx, http.MethodPost, config.BackendDomain+"/api/v2/refresh", nil)
 	if err != nil {
-		log.Printf("Failed to create refresh request: %v", err)
+		slog.ErrorContext(ctx, "failed to create token refresh request", "error", observability.RedactString(err.Error()))
 		return false
 	}
 
 	refreshReq.Header.Set("Authorization", "Bearer "+rw.refreshToken)
 
-	client := &http.Client{}
-	refreshResp, err := client.Do(refreshReq)
+	refreshResp, err := helpers.DoRequest(refreshReq)
 	if err != nil {
-		log.Printf("Refresh request failed: %v", err)
+		slog.ErrorContext(ctx, "token refresh request failed", "upstream_error", observability.RedactString(err.Error()))
 		return false
 	}
 	defer refreshResp.Body.Close()
 
 	if refreshResp.StatusCode != http.StatusOK {
-		bodyBytes, _ := io.ReadAll(refreshResp.Body)
-		log.Printf("Refresh returned non-OK status %d: %s", refreshResp.StatusCode, string(bodyBytes))
+		bodyBytes, _ := io.ReadAll(io.LimitReader(refreshResp.Body, 512))
+		slog.WarnContext(ctx, "token refresh returned non-OK status",
+			"upstream_status", refreshResp.StatusCode,
+			"upstream_error", observability.RedactString(string(bodyBytes)),
+		)
 		return false
 	}
 
 	var authResp models.AuthResponse
 	if err := json.NewDecoder(refreshResp.Body).Decode(&authResp); err != nil {
-		log.Printf("Failed to decode refresh response: %v", err)
+		slog.ErrorContext(ctx, "failed to decode token refresh response", "error", observability.RedactString(err.Error()))
 		return false
 	}
 
 	if authResp.AccessToken == "" {
-		log.Printf("Refresh response missing access token")
+		slog.WarnContext(ctx, "token refresh response missing access token")
 		return false
 	}
 
@@ -234,6 +255,9 @@ func (rw *responseWrapper) attemptTokenRefresh() bool {
 		config.SessionRefreshTokens[rw.sessionID] = authResp.RefreshToken
 	}
 	config.SessionTokenExpiry[rw.sessionID] = newExpiry
+	if role := helpers.DecodeJWTRole(authResp.AccessToken); role != "" {
+		config.SessionUserRoles[rw.sessionID] = role
+	}
 	config.SessionTokensMutex.Unlock()
 
 	// Persist to disk so token survives app restart
@@ -248,10 +272,10 @@ func (rw *responseWrapper) attemptTokenRefresh() bool {
 		CreatedAt:    issuedAt,
 	}
 	if err := helpers.SaveTokenToFile(rw.sessionID, token); err != nil {
-		log.Printf("⚠️  Failed to persist refreshed token: %v", err)
+		slog.WarnContext(ctx, "failed to persist refreshed token", "error", observability.RedactString(err.Error()))
 	}
 
-	log.Printf("🔑 Token refreshed, expiry updated, and persisted for session: %s", helpers.SanitizeForLog(rw.sessionID))
+	slog.InfoContext(ctx, "token refreshed and persisted")
 	return true
 }
 
@@ -267,23 +291,22 @@ func RefreshTokenIfNeeded(sessionID string) error {
 	}
 
 	// Request new access token
-	refreshReq, err := http.NewRequest("POST", config.BackendDomain+"/api/v2/refresh", nil)
+	refreshReq, err := http.NewRequestWithContext(context.Background(), http.MethodPost, config.BackendDomain+"/api/v2/refresh", nil)
 	if err != nil {
 		return fmt.Errorf("failed to create refresh request: %v", err)
 	}
 
 	refreshReq.Header.Set("Authorization", "Bearer "+refreshToken)
 
-	client := &http.Client{}
-	refreshResp, err := client.Do(refreshReq)
+	refreshResp, err := helpers.DoRequest(refreshReq)
 	if err != nil {
 		return fmt.Errorf("refresh request failed: %v", err)
 	}
 	defer refreshResp.Body.Close()
 
 	if refreshResp.StatusCode != http.StatusOK {
-		bodyBytes, _ := io.ReadAll(refreshResp.Body)
-		return fmt.Errorf("refresh failed with status %d: %s", refreshResp.StatusCode, string(bodyBytes))
+		bodyBytes, _ := io.ReadAll(io.LimitReader(refreshResp.Body, 512))
+		return fmt.Errorf("refresh failed with status %d: %s", refreshResp.StatusCode, observability.RedactString(string(bodyBytes)))
 	}
 
 	var authResp models.AuthResponse
@@ -305,6 +328,9 @@ func RefreshTokenIfNeeded(sessionID string) error {
 		config.SessionRefreshTokens[sessionID] = authResp.RefreshToken
 	}
 	config.SessionTokenExpiry[sessionID] = newExpiry
+	if role := helpers.DecodeJWTRole(authResp.AccessToken); role != "" {
+		config.SessionUserRoles[sessionID] = role
+	}
 	config.SessionTokensMutex.Unlock()
 
 	// Persist to disk
@@ -319,9 +345,9 @@ func RefreshTokenIfNeeded(sessionID string) error {
 		CreatedAt:    issuedAt,
 	}
 	if err := helpers.SaveTokenToFile(sessionID, token); err != nil {
-		log.Printf("⚠️  Failed to persist refreshed token: %v", err)
+		slog.Warn("failed to persist refreshed token", "error", observability.RedactString(err.Error()))
 	}
 
-	log.Printf("✅ Token proactively refreshed for session: %s", helpers.SanitizeForLog(sessionID))
+	slog.Info("token proactively refreshed")
 	return nil
 }

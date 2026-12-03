@@ -17,12 +17,12 @@ func HandleStockAdjustments(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	products, _ := helpers.FetchProducts(token)
+	products, _ := helpers.FetchProductsContext(r.Context(), token)
 	if products == nil {
 		products = []models.Product{}
 	}
 
-	stores, _ := helpers.FetchStores(token)
+	stores, _ := helpers.FetchStoresContext(r.Context(), token)
 	if stores == nil {
 		stores = []models.Store{}
 	}
@@ -80,7 +80,7 @@ func HandleCreateStockAdjustment(w http.ResponseWriter, r *http.Request) {
 		Note:           note,
 	}
 
-	if err := helpers.SubmitStockAdjustment(token, adj); err != nil {
+	if err := helpers.SubmitStockAdjustmentContext(r.Context(), token, adj); err != nil {
 		helpers.WriteErrorResponse(w, http.StatusInternalServerError, nil, "فشل في تسوية المخزون: "+err.Error())
 		return
 	}
@@ -100,7 +100,7 @@ func HandleProductStockMovements(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	id := vars["id"]
 
-	movements, err := helpers.FetchStockMovements(token, id)
+	movements, err := helpers.FetchStockMovementsContext(r.Context(), token, id)
 	if err != nil {
 		// Return empty table on error (backend may not have stock system yet)
 		movements = []models.StockMovement{}
@@ -126,7 +126,7 @@ func HandleStockCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	result, err := helpers.CheckStockAvailability(token, items)
+	result, err := helpers.CheckStockAvailabilityContext(r.Context(), token, items)
 	if err != nil {
 		// If stock check fails (backend doesn't support it yet), allow the sale
 		w.Header().Set("Content-Type", "application/json")
@@ -148,7 +148,7 @@ func HandleStockEnforcement(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	mode, err := helpers.FetchStockEnforcement(token)
+	mode, err := helpers.FetchStockEnforcementContext(r.Context(), token)
 	if err != nil {
 		mode = models.StockEnforcementDisable
 	}

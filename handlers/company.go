@@ -4,11 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 
 	"afrita/config"
 	"afrita/helpers"
+	"afrita/observability"
 )
 
 // Company info handlers — proxy to backend `/api/v2/company`.
@@ -73,7 +74,13 @@ func dispatchCompany(w http.ResponseWriter, sessionID string, backendReq *http.R
 	backendReq.Header.Set(headerContentType, mimeJSON)
 	resp, err := helpers.DoAuthedRequestWithRetry(backendReq, sessionID)
 	if err != nil {
-		log.Printf("[COMPANY] %s error: %v", backendReq.Method, err)
+		ctx := backendReq.Context()
+		observability.RecordSpanError(ctx, err, http.StatusBadGateway)
+		slog.ErrorContext(ctx, "company upstream error",
+			"method", backendReq.Method,
+			"upstream_status", http.StatusBadGateway,
+			"upstream_error", observability.RedactString(err.Error()),
+		)
 		if helpers.IsUnauthorizedError(err) {
 			writeCompanyErr(w, http.StatusUnauthorized, "انتهت الجلسة")
 		} else {
@@ -92,7 +99,7 @@ func HandleGetCompany(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	backendReq, err := http.NewRequest("GET", config.BackendDomain+"/api/v2/company", nil)
+	backendReq, err := http.NewRequestWithContext(r.Context(), http.MethodGet, config.BackendDomain+"/api/v2/company", nil)
 	if err != nil {
 		writeCompanyErr(w, http.StatusInternalServerError, "internal error")
 		return
@@ -138,7 +145,7 @@ func HandleUpdateCompany(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	backendReq, err := http.NewRequest("PUT", config.BackendDomain+"/api/v2/company", bytes.NewBuffer(body))
+	backendReq, err := http.NewRequestWithContext(r.Context(), http.MethodPut, config.BackendDomain+"/api/v2/company", bytes.NewBuffer(body))
 	if err != nil {
 		writeCompanyErr(w, http.StatusInternalServerError, "internal error")
 		return

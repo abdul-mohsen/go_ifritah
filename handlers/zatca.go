@@ -2,16 +2,18 @@ package handlers
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"afrita/config"
 	"afrita/helpers"
+	"afrita/observability"
 
 	"github.com/gorilla/mux"
 )
@@ -60,8 +62,17 @@ type backendZatcaGetResponse struct {
 
 // FetchZatcaConfigForBranch loads ZATCA config for a branch from the backend.
 func FetchZatcaConfigForBranch(sessionID string, branchID int) (*ZatcaBranchStatus, error) {
+	return FetchZatcaConfigForBranchContext(context.Background(), sessionID, branchID)
+}
+
+// FetchZatcaConfigForBranchContext loads ZATCA config for a branch while
+// propagating traceparent and X-Request-ID from ctx.
+func FetchZatcaConfigForBranchContext(ctx context.Context, sessionID string, branchID int) (*ZatcaBranchStatus, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	url := config.BackendDomain + "/api/v2/branch/" + strconv.Itoa(branchID) + "/zatca"
-	req, err := http.NewRequest("GET", url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -83,9 +94,11 @@ func FetchZatcaConfigForBranch(sessionID string, branchID int) (*ZatcaBranchStat
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		log.Printf("[ZATCA] GET config for branch %d: status %d, body: %s", branchID, resp.StatusCode, string(body))
-		return nil, fmt.Errorf("backend status %d", resp.StatusCode)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		upstreamErr := fmt.Errorf("backend status %d", resp.StatusCode)
+		observability.RecordSpanError(ctx, upstreamErr, resp.StatusCode)
+		logZatcaUpstreamError(ctx, "get_config", branchID, resp.StatusCode, observability.RedactString(string(body)))
+		return nil, upstreamErr
 	}
 
 	var br backendZatcaGetResponse
@@ -141,9 +154,10 @@ func HandleGetZatcaConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	status, err := FetchZatcaConfigForBranch(sessionID, branchID)
+	status, err := FetchZatcaConfigForBranchContext(r.Context(), sessionID, branchID)
 	if err != nil {
-		log.Printf("[ZATCA] fetch config error for branch %d: %v", branchID, err)
+		observability.RecordSpanError(r.Context(), err, 0)
+		logZatcaUpstreamError(r.Context(), "get_config", branchID, 0, observability.RedactString(err.Error()))
 		w.WriteHeader(http.StatusInternalServerError)
 		json.NewEncoder(w).Encode(map[string]string{"detail": "failed to load ZATCA config"})
 		return
@@ -188,7 +202,7 @@ func HandleSaveZatcaConfig(w http.ResponseWriter, r *http.Request) {
 	// any field on an already-onboarded branch (status=1 active) would silently
 	// downgrade it. So fetch the current status first and echo it back.
 	preservedStatus := 3 // default for never-onboarded branches
-	if existing, ferr := FetchZatcaConfigForBranch(sessionID, branchID); ferr == nil && existing != nil && existing.ZatcaStatus != 0 {
+	if existing, ferr := FetchZatcaConfigForBranchContext(r.Context(), sessionID, branchID); ferr == nil && existing != nil && existing.ZatcaStatus != 0 {
 		preservedStatus = existing.ZatcaStatus
 	}
 
@@ -211,10 +225,13 @@ func HandleSaveZatcaConfig(w http.ResponseWriter, r *http.Request) {
 	}
 
 	bodyBytes, _ := json.Marshal(backendBody)
-	log.Printf("[ZATCA] PUT branch %d body: %s", branchID, helpers.SanitizeForLog(string(bodyBytes)))
+	slog.InfoContext(r.Context(), "zatca save config request",
+		"branch_id", branchID,
+		"zatca_status", preservedStatus,
+	)
 
 	apiURL := config.BackendDomain + "/api/v2/branch/" + strconv.Itoa(branchID) + "/zatca"
-	backendReq, err := http.NewRequest("PUT", apiURL, bytes.NewBuffer(bodyBytes))
+	backendReq, err := http.NewRequestWithContext(r.Context(), http.MethodPut, apiURL, bytes.NewBuffer(bodyBytes))
 	if err != nil {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusInternalServerError)
@@ -225,7 +242,8 @@ func HandleSaveZatcaConfig(w http.ResponseWriter, r *http.Request) {
 
 	resp, err := helpers.DoAuthedRequestWithRetry(backendReq, sessionID)
 	if err != nil {
-		log.Printf("[ZATCA] save config error for branch %d: %v", branchID, err)
+		observability.RecordSpanError(r.Context(), err, http.StatusBadGateway)
+		logZatcaUpstreamError(r.Context(), "save_config", branchID, http.StatusBadGateway, observability.RedactString(err.Error()))
 		w.Header().Set("Content-Type", "application/json")
 		if helpers.IsUnauthorizedError(err) {
 			w.WriteHeader(http.StatusUnauthorized)
@@ -239,7 +257,15 @@ func HandleSaveZatcaConfig(w http.ResponseWriter, r *http.Request) {
 	defer resp.Body.Close()
 
 	respBody, _ := io.ReadAll(resp.Body)
-	log.Printf("[ZATCA] PUT branch %d response: status=%d body=%s", branchID, resp.StatusCode, string(respBody))
+	if resp.StatusCode >= http.StatusBadRequest {
+		observability.RecordSpanError(r.Context(), fmt.Errorf("upstream status %d", resp.StatusCode), resp.StatusCode)
+		logZatcaUpstreamError(r.Context(), "save_config", branchID, resp.StatusCode, observability.RedactString(string(respBody)))
+	} else {
+		slog.InfoContext(r.Context(), "zatca save config response",
+			"branch_id", branchID,
+			"upstream_status", resp.StatusCode,
+		)
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(resp.StatusCode)
@@ -250,7 +276,8 @@ func HandleSaveZatcaConfig(w http.ResponseWriter, r *http.Request) {
 // Frontend sends POST → backend POST /api/v2/branch/:id/zatca/onboard
 // Backend performs: validate config → generate CSR → compliance CSID → production CSID → save.
 // Returns: {"detail":"success","zatca_status":1} on success,
-//          {"detail":"error reason"} on failure (400/500/502).
+//
+//	{"detail":"error reason"} on failure (400/500/502).
 func HandleZatcaOnboard(w http.ResponseWriter, r *http.Request) {
 	sessionID := helpers.GetSessionIDFromRequest(r)
 	if sessionID == "" {
@@ -289,9 +316,9 @@ func HandleZatcaOnboard(w http.ResponseWriter, r *http.Request) {
 
 	bodyBytes, _ := json.Marshal(map[string]string{"otp": otp})
 	apiURL := config.BackendDomain + "/api/v2/branch/" + strconv.Itoa(branchID) + "/zatca/onboard"
-	log.Printf("[ZATCA] POST onboard branch %d", branchID)
+	slog.InfoContext(r.Context(), "zatca onboard request", "branch_id", branchID)
 
-	backendReq, err := http.NewRequest("POST", apiURL, bytes.NewBuffer(bodyBytes))
+	backendReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, apiURL, bytes.NewBuffer(bodyBytes))
 	if err != nil {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusInternalServerError)
@@ -302,7 +329,8 @@ func HandleZatcaOnboard(w http.ResponseWriter, r *http.Request) {
 
 	resp, err := helpers.DoAuthedRequestWithRetry(backendReq, sessionID)
 	if err != nil {
-		log.Printf("[ZATCA] onboard error for branch %d: %v", branchID, err)
+		observability.RecordSpanError(r.Context(), err, http.StatusBadGateway)
+		logZatcaUpstreamError(r.Context(), "onboard", branchID, http.StatusBadGateway, observability.RedactString(err.Error()))
 		w.Header().Set("Content-Type", "application/json")
 		if helpers.IsUnauthorizedError(err) {
 			w.WriteHeader(http.StatusUnauthorized)
@@ -316,7 +344,15 @@ func HandleZatcaOnboard(w http.ResponseWriter, r *http.Request) {
 	defer resp.Body.Close()
 
 	respBody, _ := io.ReadAll(resp.Body)
-	log.Printf("[ZATCA] onboard branch %d response: status=%d body=%s", branchID, resp.StatusCode, string(respBody))
+	if resp.StatusCode >= http.StatusBadRequest {
+		observability.RecordSpanError(r.Context(), fmt.Errorf("upstream status %d", resp.StatusCode), resp.StatusCode)
+		logZatcaUpstreamError(r.Context(), "onboard", branchID, resp.StatusCode, observability.RedactString(string(respBody)))
+	} else {
+		slog.InfoContext(r.Context(), "zatca onboard response",
+			"branch_id", branchID,
+			"upstream_status", resp.StatusCode,
+		)
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(resp.StatusCode)
@@ -353,4 +389,23 @@ func isDigits(s string) bool {
 		}
 	}
 	return len(s) > 0
+}
+
+func logZatcaUpstreamError(ctx context.Context, op string, branchID, upstreamStatus int, errMsg string) {
+	attrs := []any{
+		"service", observability.ServiceName(),
+		"tenant_id", observability.TenantIDFromContext(ctx),
+		"request_id", observability.RequestIDFromContext(ctx),
+		"trace_id", observability.TraceIDFromContext(ctx),
+		"span_id", observability.SpanIDFromContext(ctx),
+		"user_id", observability.UserIDFromContext(ctx),
+		"user_role", observability.UserRoleFromContext(ctx),
+		"operation", op,
+		"branch_id", branchID,
+		"upstream_error", observability.RedactString(errMsg),
+	}
+	if upstreamStatus > 0 {
+		attrs = append(attrs, "upstream_status", upstreamStatus)
+	}
+	slog.ErrorContext(ctx, "zatca upstream error", attrs...)
 }

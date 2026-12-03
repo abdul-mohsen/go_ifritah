@@ -6,13 +6,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"time"
 
 	"afrita/config"
 	"afrita/helpers"
 	"afrita/models"
+	"afrita/observability"
 )
 
 // HandleLogin renders the login page
@@ -36,18 +37,28 @@ func HandleLoginPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Call the real backend API with JSON payload
+	// Call the real backend API with JSON payload (propagating traceparent + X-Request-ID)
 	loginData := models.AuthRequest{Username: username, Password: password}
 	jsonPayload, _ := json.Marshal(loginData)
-	log.Printf("🔑 Attempting login to: %s/api/v2/login with username: %s", config.BackendDomain, helpers.SanitizeForLog(username))
-
-	resp, err := http.Post(
-		config.BackendDomain+"/api/v2/login",
-		"application/json",
-		bytes.NewBuffer(jsonPayload),
+	slog.InfoContext(r.Context(), "attempting backend login",
+		"username", helpers.SanitizeForLog(username),
 	)
+
+	loginReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, config.BackendDomain+"/api/v2/login", bytes.NewBuffer(jsonPayload))
 	if err != nil {
-		log.Printf("❌ Backend connection error: %v", err)
+		slog.ErrorContext(r.Context(), "failed to build login request", "error", observability.RedactString(err.Error()))
+		writeLoginError(w, r, http.StatusInternalServerError, "خطأ في الاتصال بالخادم")
+		return
+	}
+	loginReq.Header.Set("Content-Type", "application/json")
+
+	resp, err := helpers.DoRequest(loginReq)
+	if err != nil {
+		observability.RecordSpanError(r.Context(), err, http.StatusBadGateway)
+		slog.ErrorContext(r.Context(), "backend login connection error",
+			"upstream_status", http.StatusBadGateway,
+			"upstream_error", observability.RedactString(err.Error()),
+		)
 		writeLoginError(w, r, http.StatusInternalServerError, "خطأ في الاتصال بالخادم")
 		return
 	}
@@ -55,11 +66,16 @@ func HandleLoginPost(w http.ResponseWriter, r *http.Request) {
 
 	var backendResp models.AuthResponse
 	if err := json.NewDecoder(resp.Body).Decode(&backendResp); err != nil {
-		log.Printf("Failed to decode backend response: %v", err)
+		slog.WarnContext(r.Context(), "failed to decode backend login response",
+			"upstream_status", resp.StatusCode,
+			"error", observability.RedactString(err.Error()),
+		)
 	}
-	log.Printf("Backend response status: %d, error: %s", resp.StatusCode, backendResp.Error)
-
 	if resp.StatusCode != http.StatusOK || backendResp.AccessToken == "" {
+		slog.WarnContext(r.Context(), "backend login rejected",
+			"upstream_status", resp.StatusCode,
+			"username", helpers.SanitizeForLog(username),
+		)
 		errMsg := backendResp.Error
 		if errMsg == "" {
 			errMsg = "اسم المستخدم أو كلمة المرور غير صحيحة"
@@ -89,7 +105,7 @@ func HandleLoginPost(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := helpers.SaveTokenToFile(sessionID, token); err != nil {
-		log.Printf("⚠️  Failed to persist token: %v", err)
+		slog.WarnContext(r.Context(), "failed to persist token", "error", observability.RedactString(err.Error()))
 	}
 
 	// Set secure HttpOnly cookie. The app runs behind a proxy that terminates
@@ -104,7 +120,9 @@ func HandleLoginPost(w http.ResponseWriter, r *http.Request) {
 		MaxAge:   7 * 24 * 60 * 60, // 7 days — matches refresh token lifetime
 	})
 
-	log.Printf("✅ Secure token storage: HttpOnly=true, Secure=true, SameSite=Strict for user: %s", helpers.SanitizeForLog(username))
+	slog.InfoContext(r.Context(), "user login succeeded",
+		"username", helpers.SanitizeForLog(username),
+	)
 
 	w.Header().Set("HX-Redirect", "/dashboard")
 	w.WriteHeader(http.StatusOK)
@@ -131,7 +149,7 @@ func HandleLogout(w http.ResponseWriter, r *http.Request) {
 
 		// Delete persisted token file
 		if err := helpers.DeleteTokenFile(sessionID); err != nil {
-			log.Printf("⚠️  Failed to delete token file during logout: %v", err)
+			slog.WarnContext(r.Context(), "failed to delete token file during logout", "error", observability.RedactString(err.Error()))
 		}
 
 		// Clear from memory
@@ -139,9 +157,10 @@ func HandleLogout(w http.ResponseWriter, r *http.Request) {
 		delete(config.SessionTokens, sessionID)
 		delete(config.SessionRefreshTokens, sessionID)
 		delete(config.SessionTokenExpiry, sessionID)
+		delete(config.SessionUserRoles, sessionID)
 		config.SessionTokensMutex.Unlock()
 
-		log.Printf("✅ Session cleared for session: %s", helpers.SanitizeForLog(sessionID))
+		slog.InfoContext(r.Context(), "session cleared during logout")
 	}
 
 	// Clear session cookie
@@ -224,8 +243,20 @@ func HandleRegisterPost(w http.ResponseWriter, r *http.Request) {
 	}
 
 	body, _ := json.Marshal(req)
-	resp, err := http.Post(config.BackendDomain+"/api/v2/register", "application/json", bytes.NewReader(body))
+	backendReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, config.BackendDomain+"/api/v2/register", bytes.NewReader(body))
 	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"success": false, "error": "خطأ داخلي"})
+		return
+	}
+	backendReq.Header.Set("Content-Type", "application/json")
+	resp, err := helpers.DoRequest(backendReq)
+	if err != nil {
+		observability.RecordSpanError(r.Context(), err, http.StatusBadGateway)
+		slog.ErrorContext(r.Context(), "register upstream error",
+			"upstream_status", http.StatusBadGateway,
+			"upstream_error", observability.RedactString(err.Error()),
+		)
 		w.WriteHeader(http.StatusBadGateway)
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{"success": false, "error": "تعذر الاتصال بالخادم"})
 		return
@@ -263,8 +294,20 @@ func HandleForgotPasswordPost(w http.ResponseWriter, r *http.Request) {
 	}
 
 	body, _ := json.Marshal(req)
-	resp, err := http.Post(config.BackendDomain+"/api/v2/forgot-password", "application/json", bytes.NewReader(body))
+	backendReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, config.BackendDomain+"/api/v2/forgot-password", bytes.NewReader(body))
 	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"success": false, "error": "خطأ داخلي"})
+		return
+	}
+	backendReq.Header.Set("Content-Type", "application/json")
+	resp, err := helpers.DoRequest(backendReq)
+	if err != nil {
+		observability.RecordSpanError(r.Context(), err, http.StatusBadGateway)
+		slog.ErrorContext(r.Context(), "forgot-password upstream error",
+			"upstream_status", http.StatusBadGateway,
+			"upstream_error", observability.RedactString(err.Error()),
+		)
 		w.WriteHeader(http.StatusBadGateway)
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{"success": false, "error": "تعذر الاتصال بالخادم"})
 		return
@@ -287,4 +330,3 @@ func generateSecureSessionID() string {
 	}
 	return "s_" + hex.EncodeToString(b)
 }
-

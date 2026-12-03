@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -52,7 +53,7 @@ func HandleInvoices(w http.ResponseWriter, r *http.Request) {
 	// Search + state filter are backend-driven. Sort is FE-only (BE returns
 	// rows in canonical keyset order); see static/js/script.js sortable
 	// table init for the client-side comparator.
-	invoices, err := helpers.FetchInvoicesAllWithTyped(token, page, query, stateFilter, typed)
+	invoices, err := helpers.FetchInvoicesAllWithTypedContext(r.Context(), token, page, query, stateFilter, typed)
 	if err != nil {
 		if helpers.IsUnauthorizedError(err) {
 			helpers.HandleUnauthorized(w, r)
@@ -134,8 +135,8 @@ func HandleInvoices(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Fetch clients and stores for the company bill modal
-	clients, _ := helpers.FetchClients(token)
-	stores, _ := helpers.FetchStores(token)
+	clients, _ := helpers.FetchClientsContext(r.Context(), token)
+	stores, _ := helpers.FetchStoresContext(r.Context(), token)
 	data["Clients"] = clients
 	data["Stores"] = stores
 
@@ -150,8 +151,8 @@ func HandleAddInvoice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	stores, _ := helpers.FetchStores(token)
-	branches, _ := helpers.FetchBranches(token)
+	stores, _ := helpers.FetchStoresContext(r.Context(), token)
+	branches, _ := helpers.FetchBranchesContext(r.Context(), token)
 	today := time.Now().Format("2006-01-02")
 
 	isCompany := r.URL.Query().Get("type") == "company"
@@ -165,7 +166,7 @@ func HandleAddInvoice(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if isCompany {
-		clients, _ := helpers.FetchClients(token)
+		clients, _ := helpers.FetchClientsContext(r.Context(), token)
 		data["clients"] = clients
 	}
 
@@ -179,7 +180,7 @@ func HandleCreateDraftInvoice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	stores, err := helpers.FetchStores(token)
+	stores, err := helpers.FetchStoresContext(r.Context(), token)
 	if err != nil {
 		if helpers.IsUnauthorizedError(err) {
 			helpers.HandleUnauthorized(w, r)
@@ -193,7 +194,7 @@ func HandleCreateDraftInvoice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	storeDetail, err := helpers.FetchStoreByID(token, stores[0].ID)
+	storeDetail, err := helpers.FetchStoreByIDContext(r.Context(), token, stores[0].ID)
 	if err != nil {
 		if helpers.IsUnauthorizedError(err) {
 			helpers.HandleUnauthorized(w, r)
@@ -230,7 +231,7 @@ func HandleCreateDraftInvoice(w http.ResponseWriter, r *http.Request) {
 
 	jsonPayload, _ := json.Marshal(payload)
 	log.Printf("Draft invoice payload: %s", string(jsonPayload))
-	req, _ := http.NewRequest("POST", config.BackendDomain+"/api/v2/bill", bytes.NewBuffer(jsonPayload))
+	req, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, config.BackendDomain+"/api/v2/bill", bytes.NewBuffer(jsonPayload))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := helpers.DoAuthedRequest(req, token)
 	if err != nil {
@@ -404,9 +405,16 @@ func validCreditSource(source creditSourceSnapshot, billID int64) bool {
 }
 
 func fetchCreditSource(token string, billID int64) (creditSourceSnapshot, *creditSourceFetchError) {
+	return fetchCreditSourceContext(context.Background(), token, billID)
+}
+
+func fetchCreditSourceContext(ctx context.Context, token string, billID int64) (creditSourceSnapshot, *creditSourceFetchError) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	endpoint := strings.TrimRight(config.BackendDomain, "/") +
 		"/api/v2/bill/" + strconv.FormatInt(billID, 10) + "/credit-source"
-	req, err := http.NewRequest(http.MethodGet, endpoint, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return creditSourceSnapshot{}, &creditSourceFetchError{statusCode: http.StatusBadGateway}
 	}
@@ -438,6 +446,7 @@ func fetchCreditSource(token string, billID int64) (creditSourceSnapshot, *credi
 }
 
 func creditPayloadForAttempt(
+	ctx context.Context,
 	sessionID string,
 	token string,
 	billID int64,
@@ -460,7 +469,7 @@ func creditPayloadForAttempt(
 		}
 	}
 
-	source, failure := fetchCreditSource(token, billID)
+	source, failure := fetchCreditSourceContext(ctx, token, billID)
 	if failure != nil {
 		return "", failure, false, nil
 	}
@@ -509,7 +518,7 @@ func HandleAddCreditNote(w http.ResponseWriter, r *http.Request) {
 		helpers.WriteErrorResponseFromBytes(w, http.StatusBadRequest, nil, "رقم الفاتورة غير صالح")
 		return
 	}
-	source, failure := fetchCreditSource(token, billID)
+	source, failure := fetchCreditSourceContext(r.Context(), token, billID)
 	if failure != nil {
 		writeCreditSourceError(w, failure)
 		return
@@ -535,7 +544,7 @@ func HandleCreateInvoice(w http.ResponseWriter, r *http.Request) {
 
 	log.Printf("[CREATE INVOICE] Payload: %s", string(jsonPayload))
 
-	req, _ := http.NewRequest("POST", config.BackendDomain+"/api/v2/bill", bytes.NewBuffer(jsonPayload))
+	req, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, config.BackendDomain+"/api/v2/bill", bytes.NewBuffer(jsonPayload))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := helpers.DoAuthedRequest(req, token)
 	if err != nil {
@@ -579,6 +588,7 @@ func HandleCreateCreditNote(w http.ResponseWriter, r *http.Request) {
 
 	sessionID := helpers.GetSessionIDFromRequest(r)
 	payload, failure, identityConflict, err := creditPayloadForAttempt(
+		r.Context(),
 		sessionID,
 		token,
 		billID,
@@ -599,7 +609,7 @@ func HandleCreateCreditNote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	req, err := http.NewRequest(http.MethodPost, strings.TrimRight(config.BackendDomain, "/")+"/api/v2/bill/credit", bytes.NewBufferString(payload))
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, strings.TrimRight(config.BackendDomain, "/")+"/api/v2/bill/credit", bytes.NewBufferString(payload))
 	if err != nil {
 		helpers.WriteErrorResponse(w, http.StatusInternalServerError, nil, "")
 		return
@@ -635,10 +645,10 @@ func HandleGetInvoice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sessionID := helpers.GetSessionIDFromRequest(r)
-	loadSettingsFromBackend(sessionID, token)
+	loadSettingsFromBackend(r.Context(), sessionID, token)
 
 	// Fetch the full raw bill data from backend
-	raw, err := helpers.FetchBillRaw(token, id)
+	raw, err := helpers.FetchBillRawContext(r.Context(), token, id)
 	if err != nil {
 		if helpers.IsUnauthorizedError(err) {
 			helpers.HandleUnauthorized(w, r)
@@ -679,7 +689,7 @@ func HandleGetInvoice(w http.ResponseWriter, r *http.Request) {
 	branchName := ""
 	if branchIDVal, ok := extra["branch_id"]; ok {
 		if bid, ok := helpers.CoerceFloat(branchIDVal); ok && bid > 0 {
-			branches, _ := helpers.FetchBranches(token)
+			branches, _ := helpers.FetchBranchesContext(r.Context(), token)
 			for _, b := range branches {
 				if b.ID == int(bid) {
 					branchName = b.Name
@@ -734,7 +744,7 @@ func HandleSendInvoiceWhatsApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	req, err := http.NewRequest(http.MethodPost, config.BackendDomain+"/api/v2/bill/"+id+"/whatsapp", nil)
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, config.BackendDomain+"/api/v2/bill/"+id+"/whatsapp", nil)
 	if err != nil {
 		helpers.WriteErrorResponse(w, http.StatusInternalServerError, nil, "تعذر إرسال الفاتورة عبر واتساب")
 		return
@@ -779,7 +789,7 @@ func HandleInvoicePreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	invoice, _, _, _, err := helpers.FetchBillDetail(token, id)
+	invoice, _, _, _, err := helpers.FetchBillDetailContext(r.Context(), token, id)
 	if err != nil {
 		if helpers.IsUnauthorizedError(err) {
 			helpers.HandleUnauthorized(w, r)
@@ -824,7 +834,7 @@ func HandleEditInvoice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	inv, products, manualProducts, extra, err := helpers.FetchBillDetail(token, id)
+	inv, products, manualProducts, extra, err := helpers.FetchBillDetailContext(r.Context(), token, id)
 	if err != nil {
 		if helpers.IsUnauthorizedError(err) {
 			helpers.HandleUnauthorized(w, r)
@@ -869,9 +879,9 @@ func HandleEditInvoice(w http.ResponseWriter, r *http.Request) {
 		bill.Note = v
 	}
 
-	stores, _ := helpers.FetchStores(token)
-	branches, _ := helpers.FetchBranches(token)
-	allProducts, _ := helpers.FetchProducts(token)
+	stores, _ := helpers.FetchStoresContext(r.Context(), token)
+	branches, _ := helpers.FetchBranchesContext(r.Context(), token)
+	allProducts, _ := helpers.FetchProductsContext(r.Context(), token)
 
 	// Extract payment_method for template
 	billPaymentMethod := ""
@@ -912,7 +922,7 @@ func HandleEditInvoice(w http.ResponseWriter, r *http.Request) {
 			clientID = s
 		}
 		data["client_id"] = clientID
-		clients, _ := helpers.FetchClients(token)
+		clients, _ := helpers.FetchClientsContext(r.Context(), token)
 		// Ensure the bill's client is in the dropdown even if it was excluded
 		// from /client/all (e.g. soft-deleted or filtered). Otherwise the
 		// <select> renders with no selected option and the form would
@@ -926,7 +936,7 @@ func HandleEditInvoice(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if !found {
-				if c, err := helpers.FetchClientByID(token, clientID); err == nil && c.ID != "" {
+				if c, err := helpers.FetchClientByIDContext(r.Context(), token, clientID); err == nil && c.ID != "" {
 					clients = append([]models.Client{c}, clients...)
 				} else {
 					// Detail endpoint may 404/500 for soft-deleted clients.
@@ -955,7 +965,7 @@ func HandleUpdateInvoice(w http.ResponseWriter, r *http.Request) {
 	payload := helpers.BuildBillPayload(r)
 	jsonPayload, _ := json.Marshal(payload)
 
-	req, _ := http.NewRequest("PUT", config.BackendDomain+"/api/v2/bill/"+id, bytes.NewBuffer(jsonPayload))
+	req, _ := http.NewRequestWithContext(r.Context(), http.MethodPut, config.BackendDomain+"/api/v2/bill/"+id, bytes.NewBuffer(jsonPayload))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := helpers.DoAuthedRequest(req, token)
 	if err != nil {
@@ -985,7 +995,7 @@ func HandleSubmitDraftInvoice(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Fetch current bill data to build the payload
-	inv, products, manualProducts, extra, err := helpers.FetchBillDetail(token, id)
+	inv, products, manualProducts, extra, err := helpers.FetchBillDetailContext(r.Context(), token, id)
 	if err != nil {
 		if helpers.IsUnauthorizedError(err) {
 			helpers.HandleUnauthorized(w, r)
@@ -1021,7 +1031,7 @@ func HandleSubmitDraftInvoice(w http.ResponseWriter, r *http.Request) {
 	jsonPayload, _ := json.Marshal(payload)
 	log.Printf("[SUBMIT DRAFT] ID=%s Payload: %s", id, string(jsonPayload))
 
-	req, _ := http.NewRequest("PUT", config.BackendDomain+"/api/v2/bill/"+id, bytes.NewBuffer(jsonPayload))
+	req, _ := http.NewRequestWithContext(r.Context(), http.MethodPut, config.BackendDomain+"/api/v2/bill/"+id, bytes.NewBuffer(jsonPayload))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := helpers.DoAuthedRequest(req, token)
 	if err != nil {
@@ -1052,7 +1062,7 @@ func HandleDeleteInvoice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	req, _ := http.NewRequest("DELETE", config.BackendDomain+"/api/v2/bill/"+id, nil)
+	req, _ := http.NewRequestWithContext(r.Context(), http.MethodDelete, config.BackendDomain+"/api/v2/bill/"+id, nil)
 	resp, err := helpers.DoAuthedRequest(req, token)
 	if err != nil {
 		helpers.WriteErrorResponse(w, http.StatusInternalServerError, nil, "")

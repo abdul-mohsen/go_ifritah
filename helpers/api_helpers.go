@@ -3,7 +3,9 @@ package helpers
 import (
 	"afrita/config"
 	"afrita/models"
+	"afrita/observability"
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -14,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 )
 
 // apiDebug gates verbose [API ...] tracelogs (request body, response status,
@@ -46,18 +50,28 @@ func apiLogf(format string, args ...interface{}) {
 	log.Printf(format, args...)
 }
 
+// NewInstrumentedTransport wraps base with otelhttp.NewTransport using the
+// dynamic global OTel propagator so outbound HTTP calls automatically inject
+// W3C traceparent, tracestate, and baggage headers from req.Context().
+func NewInstrumentedTransport(base http.RoundTripper) http.RoundTripper {
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	return otelhttp.NewTransport(base, otelhttp.WithPropagators(observability.GlobalPropagator()))
+}
+
 // HttpClient is the shared HTTP client for API calls. Exported for test injection.
-// Uses an optimized transport with connection pooling and keep-alive so that
-// repeated calls to the same backend reuse TCP+TLS connections.
+// Uses an optimized transport with connection pooling and keep-alive wrapped
+// with OpenTelemetry HTTP instrumentation.
 var HttpClient = &http.Client{
 	Timeout: 20 * time.Second,
-	Transport: &http.Transport{
+	Transport: NewInstrumentedTransport(&http.Transport{
 		MaxIdleConns:        50,
 		MaxIdleConnsPerHost: 20,
 		IdleConnTimeout:     120 * time.Second,
 		DisableCompression:  false,
 		ForceAttemptHTTP2:   true,
-	},
+	}),
 }
 
 func GetTokenFromRequest(r *http.Request) string {
@@ -162,9 +176,29 @@ func applyListFilters(payload map[string]interface{}, query, stateFilter string)
 	}
 }
 
+// InjectCorrelationHeaders propagates X-Request-ID from req.Context() onto
+// outbound backend requests when the header is not already set.
+func InjectCorrelationHeaders(req *http.Request) {
+	if req == nil {
+		return
+	}
+	if req.Header.Get(observability.RequestIDHeader) == "" {
+		if reqID := observability.RequestIDFromContext(req.Context()); reqID != "" {
+			req.Header.Set(observability.RequestIDHeader, reqID)
+		}
+	}
+}
+
+// DoRequest executes an outbound HTTP request through HttpClient with
+// X-Request-ID correlation header injection and OTel traceparent propagation.
+func DoRequest(req *http.Request) (*http.Response, error) {
+	InjectCorrelationHeaders(req)
+	return HttpClient.Do(req)
+}
+
 func DoAuthedRequest(req *http.Request, token string) (*http.Response, error) {
 	req.Header.Set("Authorization", "Bearer "+token)
-	return HttpClient.Do(req)
+	return DoRequest(req)
 }
 
 // DoAuthedRequestWithRetry performs an authenticated request and retries with refresh token on 401
@@ -188,6 +222,7 @@ func DoAuthedRequestWithRetry(req *http.Request, sessionID string) (*http.Respon
 
 	// Try with current access token
 	req.Header.Set("Authorization", "Bearer "+accessToken)
+	InjectCorrelationHeaders(req)
 	resp, err := HttpClient.Do(req)
 	if err != nil {
 		return nil, err
@@ -204,9 +239,16 @@ func DoAuthedRequestWithRetry(req *http.Request, sessionID string) (*http.Respon
 		return nil, fmt.Errorf("unauthorized - no refresh token")
 	}
 
-	// Request new access token using refresh token
-	refreshReq, _ := http.NewRequest("POST", config.BackendDomain+"/api/v2/refresh", nil)
+	// Request new access token using refresh token (preserving request context & correlation ID)
+	refreshReq, err := http.NewRequestWithContext(req.Context(), http.MethodPost, config.BackendDomain+"/api/v2/refresh", nil)
+	if err != nil {
+		return nil, fmt.Errorf("refresh build failed: %w", err)
+	}
 	refreshReq.Header.Set("Authorization", "Bearer "+refreshToken)
+	if reqID := req.Header.Get(observability.RequestIDHeader); reqID != "" {
+		refreshReq.Header.Set(observability.RequestIDHeader, reqID)
+	}
+	InjectCorrelationHeaders(refreshReq)
 	refreshResp, err := HttpClient.Do(refreshReq)
 	if err != nil {
 		return nil, fmt.Errorf("refresh failed: %v", err)
@@ -228,25 +270,45 @@ func DoAuthedRequestWithRetry(req *http.Request, sessionID string) (*http.Respon
 	if authResp.RefreshToken != "" {
 		config.SessionRefreshTokens[sessionID] = authResp.RefreshToken
 	}
+	if role := DecodeJWTRole(authResp.AccessToken); role != "" {
+		config.SessionUserRoles[sessionID] = role
+	}
 	config.SessionTokensMutex.Unlock()
 
-	// Retry original request with new access token
-	retryReq, _ := http.NewRequest(req.Method, req.URL.String(), nil)
+	// Retry original request with new access token, preserving request context & X-Request-ID
+	var retryBody io.Reader
 	if bodyBytes != nil {
-		retryReq.Body = io.NopCloser(bytes.NewBuffer(bodyBytes))
+		retryBody = bytes.NewBuffer(bodyBytes)
+	}
+	retryReq, err := http.NewRequestWithContext(req.Context(), req.Method, req.URL.String(), retryBody)
+	if err != nil {
+		return nil, fmt.Errorf("retry build failed: %w", err)
 	}
 	for key, values := range req.Header {
+		switch strings.ToLower(key) {
+		case "traceparent", "tracestate", "baggage":
+			// Let otelhttp inject fresh child span propagation headers on retry.
+			continue
+		}
 		for _, value := range values {
 			retryReq.Header.Add(key, value)
 		}
 	}
 	retryReq.Header.Set("Authorization", "Bearer "+authResp.AccessToken)
+	InjectCorrelationHeaders(retryReq)
 
 	return HttpClient.Do(retryReq)
 }
 
+func normalizeCtx(ctx context.Context) context.Context {
+	if ctx == nil {
+		return context.Background()
+	}
+	return ctx
+}
+
 func FetchInvoices(token string) ([]models.Invoice, error) {
-	return FetchInvoicesAll(token, 1, "", "")
+	return FetchInvoicesAllContext(context.Background(), token, 1, "", "")
 }
 
 // FetchInvoicesAll fetches bills from the backend with search + state filter.
@@ -254,13 +316,23 @@ func FetchInvoices(token string) ([]models.Invoice, error) {
 // Sort is FE-only (BE returns rows in canonical keyset order). Search and
 // state filter are forwarded to BE; empty values fall through to defaults.
 func FetchInvoicesAll(token string, page int, query, stateFilter string) ([]models.Invoice, error) {
-	return FetchInvoicesAllWithTyped(token, page, query, stateFilter, nil)
+	return FetchInvoicesAllWithTypedContext(context.Background(), token, page, query, stateFilter, nil)
+}
+
+// FetchInvoicesAllContext fetches bills propagating ctx.
+func FetchInvoicesAllContext(ctx context.Context, token string, page int, query, stateFilter string) ([]models.Invoice, error) {
+	return FetchInvoicesAllWithTypedContext(ctx, token, page, query, stateFilter, nil)
 }
 
 // FetchInvoicesAllWithTyped is FetchInvoicesAll with extra typed-field
 // filters (phone, sequence_number, vin) that the BE applies as prefix-LIKE
 // on indexed columns. Per the contract in mailbox #19/#21.
 func FetchInvoicesAllWithTyped(token string, page int, query, stateFilter string, typed map[string]string) ([]models.Invoice, error) {
+	return FetchInvoicesAllWithTypedContext(context.Background(), token, page, query, stateFilter, typed)
+}
+
+// FetchInvoicesAllWithTypedContext is FetchInvoicesAllWithTyped propagating ctx.
+func FetchInvoicesAllWithTypedContext(ctx context.Context, token string, page int, query, stateFilter string, typed map[string]string) ([]models.Invoice, error) {
 	if page < 1 {
 		page = 1
 	}
@@ -277,7 +349,7 @@ func FetchInvoicesAllWithTyped(token string, page int, query, stateFilter string
 	body, _ := json.Marshal(payload)
 	apiLogf(logFmtAPIBody, string(body))
 
-	req, _ := http.NewRequest("POST", config.BackendDomain+"/api/v2/bill/all", bytes.NewBuffer(body))
+	req, _ := http.NewRequestWithContext(normalizeCtx(ctx), http.MethodPost, config.BackendDomain+"/api/v2/bill/all", bytes.NewBuffer(body))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := DoAuthedRequest(req, token)
 	if err != nil {
@@ -302,6 +374,11 @@ func FetchInvoicesAllWithTyped(token string, page int, query, stateFilter string
 // FetchAllInvoicesUnpaginated fetches ALL invoices without pagination (returns all items)
 // Uses page_size=10000 to get maximum data for dashboard analytics
 func FetchAllInvoicesUnpaginated(token string) ([]models.Invoice, error) {
+	return FetchAllInvoicesUnpaginatedContext(context.Background(), token)
+}
+
+// FetchAllInvoicesUnpaginatedContext fetches all invoices propagating ctx.
+func FetchAllInvoicesUnpaginatedContext(ctx context.Context, token string) ([]models.Invoice, error) {
 	if cached, ok := APICache.Get("invoices_all"); ok {
 		if v, ok := cached.([]models.Invoice); ok {
 			return v, nil
@@ -319,7 +396,7 @@ func FetchAllInvoicesUnpaginated(token string) ([]models.Invoice, error) {
 	apiLogf(logFmtAPIRequest, config.BackendDomain, "/api/v2/bill/all (page_size=10000 for dashboard)")
 	apiLogf(logFmtAPIBody, string(body))
 
-	req, _ := http.NewRequest("POST", config.BackendDomain+"/api/v2/bill/all", bytes.NewBuffer(body))
+	req, _ := http.NewRequestWithContext(normalizeCtx(ctx), http.MethodPost, config.BackendDomain+"/api/v2/bill/all", bytes.NewBuffer(body))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := DoAuthedRequest(req, token)
 	if err != nil {
@@ -350,6 +427,11 @@ func FetchAllInvoicesUnpaginated(token string) ([]models.Invoice, error) {
 // Sort is FE-only (BE returns rows in canonical keyset order). Search and
 // state filter are forwarded to BE; empty values fall through to defaults.
 func FetchPurchaseBillsAll(token string, page int, query, stateFilter string) ([]models.Invoice, error) {
+	return FetchPurchaseBillsAllContext(context.Background(), token, page, query, stateFilter)
+}
+
+// FetchPurchaseBillsAllContext fetches purchase bills propagating ctx.
+func FetchPurchaseBillsAllContext(ctx context.Context, token string, page int, query, stateFilter string) ([]models.Invoice, error) {
 	if page < 1 {
 		page = 1
 	}
@@ -374,7 +456,7 @@ func FetchPurchaseBillsAll(token string, page int, query, stateFilter string) ([
 	}
 	apiLogf(logFmtAPIBody, string(body))
 
-	req, err := http.NewRequest("POST", config.BackendDomain+"/api/v2/purchase_bill/all", bytes.NewBuffer(body))
+	req, err := http.NewRequestWithContext(normalizeCtx(ctx), http.MethodPost, config.BackendDomain+"/api/v2/purchase_bill/all", bytes.NewBuffer(body))
 	if err != nil {
 		return nil, fmt.Errorf("new request: %w", err)
 	}
@@ -410,6 +492,11 @@ func FetchPurchaseBillsAll(token string, page int, query, stateFilter string) ([
 // page: 1-based page number (default 1)
 // perPage: items per page (default 10)
 func FetchInvoicesPaginated(token string, page int, perPage int) ([]models.Invoice, error) {
+	return FetchInvoicesPaginatedContext(context.Background(), token, page, perPage)
+}
+
+// FetchInvoicesPaginatedContext fetches paginated invoices propagating ctx.
+func FetchInvoicesPaginatedContext(ctx context.Context, token string, page int, perPage int) ([]models.Invoice, error) {
 	if page < 1 {
 		page = 1
 	}
@@ -425,7 +512,7 @@ func FetchInvoicesPaginated(token string, page int, perPage int) ([]models.Invoi
 	apiLogf(logFmtAPIRequest, config.BackendDomain, "/api/v2/bill/all")
 	apiLogf(logFmtAPIBody, string(body))
 
-	req, _ := http.NewRequest("POST", config.BackendDomain+"/api/v2/bill/all", bytes.NewBuffer(body))
+	req, _ := http.NewRequestWithContext(normalizeCtx(ctx), http.MethodPost, config.BackendDomain+"/api/v2/bill/all", bytes.NewBuffer(body))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := DoAuthedRequest(req, token)
 	if err != nil {
@@ -446,7 +533,7 @@ func FetchInvoicesPaginated(token string, page int, perPage int) ([]models.Invoi
 
 	trimmed := strings.TrimSpace(string(bodyBytes))
 	if trimmed == "" || trimmed == "null" {
-		return FetchInvoicesFallback(token, page, perPage)
+		return FetchInvoicesFallbackContext(ctx, token, page, perPage)
 	}
 
 	invoices, err := decodeInvoiceList(bodyBytes)
@@ -457,7 +544,12 @@ func FetchInvoicesPaginated(token string, page int, perPage int) ([]models.Invoi
 }
 
 func FetchInvoicesFallback(token string, page int, perPage int) ([]models.Invoice, error) {
-	req, _ := http.NewRequest("POST", config.BackendDomain+"/api/v2/bill/all", bytes.NewBufferString("{}"))
+	return FetchInvoicesFallbackContext(context.Background(), token, page, perPage)
+}
+
+// FetchInvoicesFallbackContext fetches invoices fallback propagating ctx.
+func FetchInvoicesFallbackContext(ctx context.Context, token string, page int, perPage int) ([]models.Invoice, error) {
+	req, _ := http.NewRequestWithContext(normalizeCtx(ctx), http.MethodPost, config.BackendDomain+"/api/v2/bill/all", bytes.NewBufferString("{}"))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := DoAuthedRequest(req, token)
 	if err != nil {
@@ -487,7 +579,12 @@ func FetchInvoicesFallback(token string, page int, perPage int) ([]models.Invoic
 
 // FetchBillRaw fetches a single bill by ID and returns ALL raw data from the backend.
 func FetchBillRaw(token string, id string) (map[string]interface{}, error) {
-	req, _ := http.NewRequest("GET", config.BackendDomain+"/api/v2/bill/"+id, nil)
+	return FetchBillRawContext(context.Background(), token, id)
+}
+
+// FetchBillRawContext fetches a single bill by ID propagating ctx.
+func FetchBillRawContext(ctx context.Context, token string, id string) (map[string]interface{}, error) {
+	req, _ := http.NewRequestWithContext(normalizeCtx(ctx), http.MethodGet, config.BackendDomain+"/api/v2/bill/"+id, nil)
 	resp, err := DoAuthedRequest(req, token)
 	if err != nil {
 		return nil, err
@@ -506,7 +603,12 @@ func FetchBillRaw(token string, id string) (map[string]interface{}, error) {
 
 // FetchPurchaseBillRaw fetches a single purchase bill by ID and returns ALL raw data.
 func FetchPurchaseBillRaw(token string, id string) (map[string]interface{}, error) {
-	req, _ := http.NewRequest("GET", config.BackendDomain+"/api/v2/purchase_bill/"+id, nil)
+	return FetchPurchaseBillRawContext(context.Background(), token, id)
+}
+
+// FetchPurchaseBillRawContext fetches a single purchase bill by ID propagating ctx.
+func FetchPurchaseBillRawContext(ctx context.Context, token string, id string) (map[string]interface{}, error) {
+	req, _ := http.NewRequestWithContext(normalizeCtx(ctx), http.MethodGet, config.BackendDomain+"/api/v2/purchase_bill/"+id, nil)
 	resp, err := DoAuthedRequest(req, token)
 	if err != nil {
 		return nil, err
@@ -525,7 +627,12 @@ func FetchPurchaseBillRaw(token string, id string) (map[string]interface{}, erro
 
 // FetchPurchaseBillDetail fetches a purchase bill by ID and returns structured data.
 func FetchPurchaseBillDetail(token string, id string) (models.Invoice, []models.BillItem, []models.BillItem, map[string]interface{}, error) {
-	raw, err := FetchPurchaseBillRaw(token, id)
+	return FetchPurchaseBillDetailContext(context.Background(), token, id)
+}
+
+// FetchPurchaseBillDetailContext fetches a purchase bill by ID propagating ctx.
+func FetchPurchaseBillDetailContext(ctx context.Context, token string, id string) (models.Invoice, []models.BillItem, []models.BillItem, map[string]interface{}, error) {
+	raw, err := FetchPurchaseBillRawContext(ctx, token, id)
 	if err != nil {
 		return models.Invoice{}, nil, nil, nil, err
 	}
@@ -549,6 +656,12 @@ type SupplierReportResult struct {
 // GET /api/v2/supplier/:id/report?from=&to=
 // Falls back to the old N+1 approach if the new endpoint isn't available (404).
 func FetchSupplierReport(token string, supplierID int, dateFrom, dateTo string) (SupplierReportResult, error) {
+	return FetchSupplierReportContext(context.Background(), token, supplierID, dateFrom, dateTo)
+}
+
+// FetchSupplierReportContext calls the supplier report endpoint propagating ctx.
+func FetchSupplierReportContext(ctx context.Context, token string, supplierID int, dateFrom, dateTo string) (SupplierReportResult, error) {
+	ctx = normalizeCtx(ctx)
 	var result SupplierReportResult
 	cacheKey := fmt.Sprintf("supplier_report_%d_%s_%s", supplierID, dateFrom, dateTo)
 	if cached, ok := APICache.Get(cacheKey); ok {
@@ -560,7 +673,7 @@ func FetchSupplierReport(token string, supplierID int, dateFrom, dateTo string) 
 
 	// Build URL with query params
 	u := fmt.Sprintf("%s/api/v2/supplier/%d/report", config.BackendDomain, supplierID)
-	req, err := http.NewRequest("GET", u, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return result, fmt.Errorf("build request: %w", err)
 	}
@@ -584,7 +697,7 @@ func FetchSupplierReport(token string, supplierID int, dateFrom, dateTo string) 
 	// exports for the same filter do not repeat the N+1 request pattern.
 	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode >= http.StatusInternalServerError {
 		log.Printf("⚠️ [SUPPLIER REPORT] Backend endpoint returned %d, using legacy N+1 fetch", resp.StatusCode)
-		legacy, err := fetchSupplierReportLegacy(token, supplierID, dateFrom, dateTo)
+		legacy, err := fetchSupplierReportLegacy(ctx, token, supplierID, dateFrom, dateTo)
 		if err == nil {
 			APICache.Set(cacheKey, legacy, CacheTTLReports)
 		}
@@ -615,6 +728,12 @@ func FetchSupplierReport(token string, supplierID int, dateFrom, dateTo string) 
 // resolve (not found / wrong tenant) are simply absent from the map rather
 // than causing the whole call to fail.
 func FetchMultiSupplierReport(token string, supplierIDs []int, dateFrom, dateTo string) (map[int]SupplierReportResult, error) {
+	return FetchMultiSupplierReportContext(context.Background(), token, supplierIDs, dateFrom, dateTo)
+}
+
+// FetchMultiSupplierReportContext fetches multi-supplier reports propagating ctx.
+func FetchMultiSupplierReportContext(ctx context.Context, token string, supplierIDs []int, dateFrom, dateTo string) (map[int]SupplierReportResult, error) {
+	ctx = normalizeCtx(ctx)
 	results := make(map[int]SupplierReportResult, len(supplierIDs))
 	if len(supplierIDs) == 0 {
 		return results, nil
@@ -626,7 +745,7 @@ func FetchMultiSupplierReport(token string, supplierIDs []int, dateFrom, dateTo 
 	}
 
 	u := fmt.Sprintf("%s/api/v2/supplier/report/multi", config.BackendDomain)
-	req, err := http.NewRequest("GET", u, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, fmt.Errorf("build request: %w", err)
 	}
@@ -653,7 +772,7 @@ func FetchMultiSupplierReport(token string, supplierIDs []int, dateFrom, dateTo 
 	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode >= http.StatusInternalServerError {
 		log.Printf("⚠️ [SUPPLIER REPORT] Multi-supplier endpoint returned %d, falling back to per-supplier fetch", resp.StatusCode)
 		for _, id := range supplierIDs {
-			report, err := FetchSupplierReport(token, id, dateFrom, dateTo)
+			report, err := FetchSupplierReportContext(ctx, token, id, dateFrom, dateTo)
 			if err != nil {
 				continue
 			}
@@ -994,16 +1113,16 @@ func safeStringDate(v interface{}) string {
 
 // fetchSupplierReportLegacy is the old N+1 approach used when the backend
 // doesn't have the dedicated supplier report endpoint yet.
-func fetchSupplierReportLegacy(token string, supplierID int, dateFrom, dateTo string) (SupplierReportResult, error) {
+func fetchSupplierReportLegacy(ctx context.Context, token string, supplierID int, dateFrom, dateTo string) (SupplierReportResult, error) {
 	var result SupplierReportResult
 
-	allBills, err := FetchPurchaseBillsAll(token, 1, "", "")
+	allBills, err := FetchPurchaseBillsAllContext(ctx, token, 1, "", "")
 	if err != nil {
 		return result, fmt.Errorf("fetch bills: %w", err)
 	}
 
 	// Fetch all cash vouchers (payments to supplier)
-	allVouchers, err := FetchCashVouchers(token, 1, 10000, "", "")
+	allVouchers, err := FetchCashVouchersContext(ctx, token, 1, 10000, "", "")
 	if err != nil {
 		log.Printf("⚠️ [SUPPLIER REPORT] Could not fetch vouchers: %v", err)
 		allVouchers = nil // non-fatal, continue without payment data
@@ -1377,7 +1496,12 @@ func buildAgingBuckets(bills []models.SupplierReportBill, now time.Time) []model
 // The backend detail endpoint returns some numeric fields as strings (e.g. total, total_vat),
 // so we decode into map[string]interface{} and convert manually using CoerceFloat.
 func FetchBillDetail(token string, id string) (models.Invoice, []models.BillItem, []models.BillItem, map[string]interface{}, error) {
-	raw, err := FetchBillRaw(token, id)
+	return FetchBillDetailContext(context.Background(), token, id)
+}
+
+// FetchBillDetailContext fetches a single bill by ID propagating ctx.
+func FetchBillDetailContext(ctx context.Context, token string, id string) (models.Invoice, []models.BillItem, []models.BillItem, map[string]interface{}, error) {
+	raw, err := FetchBillRawContext(ctx, token, id)
 	if err != nil {
 		return models.Invoice{}, nil, nil, nil, err
 	}
@@ -1473,7 +1597,12 @@ func ParseBillItemsPublic(raw interface{}) []models.BillItem {
 
 // FetchCreditBillDetail fetches a credit bill by ID using the same robust parsing.
 func FetchCreditBillDetail(token string, id string) (models.Invoice, []models.BillItem, []models.BillItem, map[string]interface{}, error) {
-	req, _ := http.NewRequest("GET", config.BackendDomain+"/api/v2/credit_bill/"+id, nil)
+	return FetchCreditBillDetailContext(context.Background(), token, id)
+}
+
+// FetchCreditBillDetailContext fetches a credit bill by ID propagating ctx.
+func FetchCreditBillDetailContext(ctx context.Context, token string, id string) (models.Invoice, []models.BillItem, []models.BillItem, map[string]interface{}, error) {
+	req, _ := http.NewRequestWithContext(normalizeCtx(ctx), http.MethodGet, config.BackendDomain+"/api/v2/credit_bill/"+id, nil)
 	resp, err := DoAuthedRequest(req, token)
 	if err != nil {
 		return models.Invoice{}, nil, nil, nil, err
@@ -1584,12 +1713,17 @@ func ParseBillRaw(raw map[string]interface{}, id string) (models.Invoice, []mode
 }
 
 func FetchProducts(token string) ([]models.Product, error) {
+	return FetchProductsContext(context.Background(), token)
+}
+
+// FetchProductsContext fetches all products propagating ctx.
+func FetchProductsContext(ctx context.Context, token string) ([]models.Product, error) {
 	if cached, ok := APICache.Get("products"); ok {
 		if v, ok := cached.([]models.Product); ok {
 			return v, nil
 		}
 	}
-	req, err := http.NewRequest("POST", config.BackendDomain+"/api/v2/product/all", bytes.NewBufferString(`{"page_number":0,"page_size":10000}`))
+	req, err := http.NewRequestWithContext(normalizeCtx(ctx), http.MethodPost, config.BackendDomain+"/api/v2/product/all", bytes.NewBufferString(`{"page_number":0,"page_size":10000}`))
 	if err != nil {
 		return nil, fmt.Errorf("new request: %w", err)
 	}
@@ -1686,6 +1820,11 @@ func FetchProducts(token string) ([]models.Product, error) {
 
 // FetchPartNames fetches all parts from the backend and returns a map of part ID → OEM number (part name).
 func FetchPartNames(token string) (map[int]string, error) {
+	return FetchPartNamesContext(context.Background(), token)
+}
+
+// FetchPartNamesContext fetches all part names propagating ctx.
+func FetchPartNamesContext(ctx context.Context, token string) (map[int]string, error) {
 	if cached, ok := APICache.Get("part_names"); ok {
 		if v, ok := cached.(map[int]string); ok {
 			return v, nil
@@ -1693,7 +1832,7 @@ func FetchPartNames(token string) (map[int]string, error) {
 	}
 
 	payload, _ := json.Marshal(map[string]string{"query": ""})
-	req, err := http.NewRequest("POST", config.BackendDomain+"/api/v2/part/", bytes.NewBuffer(payload))
+	req, err := http.NewRequestWithContext(normalizeCtx(ctx), http.MethodPost, config.BackendDomain+"/api/v2/part/", bytes.NewBuffer(payload))
 	if err != nil {
 		return nil, err
 	}
@@ -1733,6 +1872,11 @@ func FetchPartNames(token string) (map[int]string, error) {
 
 // EnrichProductPartNames resolves article_id → oem_number for products that have no PartName set.
 func EnrichProductPartNames(products []models.Product, token string) {
+	EnrichProductPartNamesContext(context.Background(), products, token)
+}
+
+// EnrichProductPartNamesContext resolves article_id → oem_number propagating ctx.
+func EnrichProductPartNamesContext(ctx context.Context, products []models.Product, token string) {
 	// Check if any product needs a name
 	needsLookup := false
 	for _, p := range products {
@@ -1745,7 +1889,7 @@ func EnrichProductPartNames(products []models.Product, token string) {
 		return
 	}
 
-	nameMap, err := FetchPartNames(token)
+	nameMap, err := FetchPartNamesContext(ctx, token)
 	if err != nil {
 		log.Printf("[ENRICH PARTS] Failed to fetch part names: %v", err)
 		return
@@ -1761,12 +1905,17 @@ func EnrichProductPartNames(products []models.Product, token string) {
 }
 
 func FetchSuppliers(token string) ([]models.Supplier, error) {
+	return FetchSuppliersContext(context.Background(), token)
+}
+
+// FetchSuppliersContext fetches all suppliers propagating ctx.
+func FetchSuppliersContext(ctx context.Context, token string) ([]models.Supplier, error) {
 	if cached, ok := APICache.Get("suppliers"); ok {
 		if v, ok := cached.([]models.Supplier); ok {
 			return v, nil
 		}
 	}
-	req, err := http.NewRequest("POST", config.BackendDomain+"/api/v2/supplier/all", bytes.NewBufferString(`{"page_number":0,"page_size":10000}`))
+	req, err := http.NewRequestWithContext(normalizeCtx(ctx), http.MethodPost, config.BackendDomain+"/api/v2/supplier/all", bytes.NewBufferString(`{"page_number":0,"page_size":10000}`))
 	if err != nil {
 		return nil, fmt.Errorf("new request: %w", err)
 	}
@@ -1869,13 +2018,18 @@ func decodeSupplierList(body []byte) ([]models.Supplier, error) {
 }
 
 func FetchClients(token string) ([]models.Client, error) {
+	return FetchClientsContext(context.Background(), token)
+}
+
+// FetchClientsContext fetches all clients propagating ctx.
+func FetchClientsContext(ctx context.Context, token string) ([]models.Client, error) {
 	if cached, ok := APICache.Get("clients"); ok {
 		if v, ok := cached.([]models.Client); ok {
 			return v, nil
 		}
 	}
 	body := []byte(`{"page_number":0,"page_size":10000}`)
-	req, err := http.NewRequest("POST", config.BackendDomain+"/api/v2/client/all", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(normalizeCtx(ctx), http.MethodPost, config.BackendDomain+"/api/v2/client/all", bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("new request: %w", err)
 	}
@@ -1904,7 +2058,12 @@ func FetchClients(token string) ([]models.Client, error) {
 
 // FetchClientByID fetches a single client by ID from the backend.
 func FetchClientByID(token string, id string) (models.Client, error) {
-	req, err := http.NewRequest("GET", config.BackendDomain+"/api/v2/client/"+id, nil)
+	return FetchClientByIDContext(context.Background(), token, id)
+}
+
+// FetchClientByIDContext fetches a single client by ID propagating ctx.
+func FetchClientByIDContext(ctx context.Context, token string, id string) (models.Client, error) {
+	req, err := http.NewRequestWithContext(normalizeCtx(ctx), http.MethodGet, config.BackendDomain+"/api/v2/client/"+id, nil)
 	if err != nil {
 		return models.Client{}, fmt.Errorf("new request: %w", err)
 	}
@@ -1945,12 +2104,17 @@ func FetchClientByID(token string, id string) (models.Client, error) {
 }
 
 func FetchOrders(token string) ([]map[string]interface{}, error) {
+	return FetchOrdersContext(context.Background(), token)
+}
+
+// FetchOrdersContext fetches all orders propagating ctx.
+func FetchOrdersContext(ctx context.Context, token string) ([]map[string]interface{}, error) {
 	if cached, ok := APICache.Get("orders"); ok {
 		if v, ok := cached.([]map[string]interface{}); ok {
 			return v, nil
 		}
 	}
-	req, err := http.NewRequest("POST", config.BackendDomain+"/api/v2/order/all", bytes.NewBufferString(`{"page_number":0,"page_size":10000}`))
+	req, err := http.NewRequestWithContext(normalizeCtx(ctx), http.MethodPost, config.BackendDomain+"/api/v2/order/all", bytes.NewBufferString(`{"page_number":0,"page_size":10000}`))
 	if err != nil {
 		return nil, fmt.Errorf("new request: %w", err)
 	}
@@ -1980,7 +2144,12 @@ func FetchOrders(token string) ([]map[string]interface{}, error) {
 // FetchOrderDetail retrieves a single order by ID from the backend.
 // Endpoint: GET /api/v2/order/:id
 func FetchOrderDetail(token string, id string) (map[string]interface{}, error) {
-	req, err := http.NewRequest("GET", config.BackendDomain+"/api/v2/order/"+id, nil)
+	return FetchOrderDetailContext(context.Background(), token, id)
+}
+
+// FetchOrderDetailContext retrieves a single order by ID propagating ctx.
+func FetchOrderDetailContext(ctx context.Context, token string, id string) (map[string]interface{}, error) {
+	req, err := http.NewRequestWithContext(normalizeCtx(ctx), http.MethodGet, config.BackendDomain+"/api/v2/order/"+id, nil)
 	if err != nil {
 		return nil, fmt.Errorf("new request: %w", err)
 	}
@@ -2011,12 +2180,17 @@ func FetchOrderDetail(token string, id string) (map[string]interface{}, error) {
 }
 
 func FetchStores(token string) ([]models.Store, error) {
+	return FetchStoresContext(context.Background(), token)
+}
+
+// FetchStoresContext fetches all stores propagating ctx.
+func FetchStoresContext(ctx context.Context, token string) ([]models.Store, error) {
 	if cached, ok := APICache.Get("stores"); ok {
 		if v, ok := cached.([]models.Store); ok {
 			return v, nil
 		}
 	}
-	req, err := http.NewRequest("GET", config.BackendDomain+"/api/v2/stores/all", nil)
+	req, err := http.NewRequestWithContext(normalizeCtx(ctx), http.MethodGet, config.BackendDomain+"/api/v2/stores/all", nil)
 	if err != nil {
 		return nil, fmt.Errorf("new request: %w", err)
 	}
@@ -2045,7 +2219,12 @@ func FetchStores(token string) ([]models.Store, error) {
 // FetchStoreByID retrieves a single store with full address fields.
 // Endpoint: GET /api/v2/store/:id  (returns {"detail": {...}})
 func FetchStoreByID(token string, id int) (models.Store, error) {
-	req, err := http.NewRequest("GET", fmt.Sprintf("%s/api/v2/store/%d", config.BackendDomain, id), nil)
+	return FetchStoreByIDContext(context.Background(), token, id)
+}
+
+// FetchStoreByIDContext retrieves a single store propagating ctx.
+func FetchStoreByIDContext(ctx context.Context, token string, id int) (models.Store, error) {
+	req, err := http.NewRequestWithContext(normalizeCtx(ctx), http.MethodGet, fmt.Sprintf("%s/api/v2/store/%d", config.BackendDomain, id), nil)
 	if err != nil {
 		return models.Store{}, fmt.Errorf("new request: %w", err)
 	}
@@ -2077,8 +2256,14 @@ func FetchStoreByID(token string, id int) (models.Store, error) {
 // FetchBranchLinkedStore returns the first store linked to a branch, with
 // full address fields. Returns (Store{}, false) if the branch has no store.
 func FetchBranchLinkedStore(token string, branchID int) (models.Store, bool) {
+	return FetchBranchLinkedStoreContext(context.Background(), token, branchID)
+}
+
+// FetchBranchLinkedStoreContext returns the first linked store propagating ctx.
+func FetchBranchLinkedStoreContext(ctx context.Context, token string, branchID int) (models.Store, bool) {
+	ctx = normalizeCtx(ctx)
 	url := fmt.Sprintf("%s/api/v2/branch/%d", config.BackendDomain, branchID)
-	req, err := http.NewRequest("GET", url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return models.Store{}, false
 	}
@@ -2107,7 +2292,7 @@ func FetchBranchLinkedStore(token string, branchID int) (models.Store, bool) {
 	if len(wrapper.Detail.Stores) == 0 || wrapper.Detail.Stores[0].ID == 0 {
 		return models.Store{}, false
 	}
-	store, err := FetchStoreByID(token, wrapper.Detail.Stores[0].ID)
+	store, err := FetchStoreByIDContext(ctx, token, wrapper.Detail.Stores[0].ID)
 	if err != nil {
 		return models.Store{}, false
 	}
@@ -2117,13 +2302,18 @@ func FetchBranchLinkedStore(token string, branchID int) (models.Store, bool) {
 // FetchBranches retrieves the list of branches from the backend.
 // Endpoint: POST /api/v2/branch/all
 func FetchBranches(token string) ([]models.Branch, error) {
+	return FetchBranchesContext(context.Background(), token)
+}
+
+// FetchBranchesContext retrieves the list of branches propagating ctx.
+func FetchBranchesContext(ctx context.Context, token string) ([]models.Branch, error) {
 	if cached, ok := APICache.Get("branches"); ok {
 		if v, ok := cached.([]models.Branch); ok {
 			return v, nil
 		}
 	}
 	payload := []byte(`{"page_number":0,"page_size":10000}`)
-	req, err := http.NewRequest("POST", config.BackendDomain+"/api/v2/branch/all", bytes.NewBuffer(payload))
+	req, err := http.NewRequestWithContext(normalizeCtx(ctx), http.MethodPost, config.BackendDomain+"/api/v2/branch/all", bytes.NewBuffer(payload))
 	if err != nil {
 		return nil, fmt.Errorf("new request: %w", err)
 	}
@@ -2418,9 +2608,16 @@ func GetUserRole(r *http.Request) string {
 // Special case: the "ssda" owner account is treated as admin even if the
 // backend JWT issues a lower role — mirrors handlers.parseUserFromJWT.
 func DecodeJWTRole(token string) string {
+	_, role := DecodeJWTActor(token)
+	return role
+}
+
+// DecodeJWTActor extracts non-secret actor identity (userID, userRole) from a
+// JWT access token without verifying its signature. Never returns raw tokens.
+func DecodeJWTActor(token string) (string, string) {
 	parts := strings.Split(token, ".")
 	if len(parts) < 2 {
-		return ""
+		return "", ""
 	}
 	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
@@ -2433,17 +2630,79 @@ func DecodeJWTRole(token string) string {
 		}
 		payload, err = base64.URLEncoding.DecodeString(seg)
 		if err != nil {
-			return ""
+			return "", ""
 		}
 	}
 	var claims map[string]interface{}
-	if err := json.Unmarshal(payload, &claims); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(payload))
+	decoder.UseNumber()
+	if err := decoder.Decode(&claims); err != nil {
+		return "", ""
+	}
+
+	userID := extractClaimID(claims, "user_id")
+	if userID == "" {
+		userID = extractClaimID(claims, "id")
+	}
+	if userID == "" {
+		userID = extractClaimID(claims, "sub")
+	}
+	username, _ := claims["username"].(string)
+	if userID == "" && username != "" {
+		userID = username
+	}
+
+	role, _ := claims["role"].(string)
+	if username == "ssda" {
+		role = "admin"
+	}
+	return strings.TrimSpace(userID), strings.TrimSpace(role)
+}
+
+func extractClaimID(claims map[string]interface{}, key string) string {
+	raw, ok := claims[key]
+	if !ok || raw == nil {
 		return ""
 	}
-	role, _ := claims["role"].(string)
-	username, _ := claims["username"].(string)
-	if username == "ssda" {
-		return "admin"
+	switch v := raw.(type) {
+	case string:
+		return strings.TrimSpace(v)
+	case json.Number:
+		return v.String()
+	case float64:
+		return strconv.FormatInt(int64(v), 10)
+	case int:
+		return strconv.Itoa(v)
+	case int64:
+		return strconv.FormatInt(v, 10)
+	default:
+		return ""
 	}
-	return role
+}
+
+// GetActorFromRequest resolves non-secret authenticated actor metadata
+// (user_id and user_role) from the session store without exposing session_id
+// or JWT credentials.
+func GetActorFromRequest(r *http.Request) (string, string) {
+	if r == nil {
+		return "", ""
+	}
+	cookie, err := r.Cookie("session_id")
+	if err != nil || cookie.Value == "" {
+		return "", ""
+	}
+	sessionID := cookie.Value
+	config.SessionTokensMutex.RLock()
+	token := config.SessionTokens[sessionID]
+	storedRole := config.SessionUserRoles[sessionID]
+	config.SessionTokensMutex.RUnlock()
+
+	var userID, role string
+	if token != "" {
+		userID, role = DecodeJWTActor(token)
+	}
+	if role == "" {
+		role = storedRole
+	}
+	return userID, role
 }

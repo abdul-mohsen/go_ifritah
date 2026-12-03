@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"log"
@@ -27,7 +28,7 @@ func HandleBranches(w http.ResponseWriter, r *http.Request) {
 	typed := helpers.TypedListFilters("branches", r.URL.Query())
 
 	// Search/sort are 100% backend-driven on this branch — no FE post-filter.
-	branches, err := helpers.FetchBranchesList(token, helpers.ListOpts{
+	branches, err := helpers.FetchBranchesListContext(r.Context(), token, helpers.ListOpts{
 		Page:    0,
 		PerPage: 10000,
 		Query:   query,
@@ -70,8 +71,8 @@ func HandleAddBranch(w http.ResponseWriter, r *http.Request) {
 }
 
 // findBranchByID fetches all branches (cached) and returns the one matching the given ID.
-func findBranchByID(token string, id string) (models.Branch, bool) {
-	branches, err := helpers.FetchBranches(token)
+func findBranchByID(ctx context.Context, token string, id string) (models.Branch, bool) {
+	branches, err := helpers.FetchBranchesContext(ctx, token)
 	if err != nil {
 		return models.Branch{}, false
 	}
@@ -96,13 +97,13 @@ func HandleBranchDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	branch, found := findBranchByID(token, id)
+	branch, found := findBranchByID(r.Context(), token, id)
 	if !found {
 		helpers.WriteErrorResponse(w, http.StatusNotFound, nil, "الفرع غير موجود")
 		return
 	}
 
-	linkedStore, hasStore := helpers.FetchBranchLinkedStore(token, branch.ID)
+	linkedStore, hasStore := helpers.FetchBranchLinkedStoreContext(r.Context(), token, branch.ID)
 
 	helpers.Render(w, r, "branch-detail", map[string]interface{}{
 		"title":        "تفاصيل الفرع",
@@ -121,19 +122,19 @@ func HandleEditBranch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	branch, found := findBranchByID(token, id)
+	branch, found := findBranchByID(r.Context(), token, id)
 	if !found {
 		helpers.WriteErrorResponse(w, http.StatusNotFound, nil, "الفرع غير موجود")
 		return
 	}
 
-	linkedStore, hasStore := helpers.FetchBranchLinkedStore(token, branch.ID)
+	linkedStore, hasStore := helpers.FetchBranchLinkedStoreContext(r.Context(), token, branch.ID)
 
 	helpers.Render(w, r, "edit-branch", map[string]interface{}{
-		"title":         "تعديل الفرع",
-		"branch":        branch,
-		"linked_store":  linkedStore,
-		"has_store":     hasStore,
+		"title":        "تعديل الفرع",
+		"branch":       branch,
+		"linked_store": linkedStore,
+		"has_store":    hasStore,
 	})
 }
 
@@ -169,7 +170,7 @@ func HandleCreateBranch(w http.ResponseWriter, r *http.Request) {
 		payload["manager_id"] = helpers.ParseIntValue(mgr)
 	}
 	jsonPayload, _ := json.Marshal(payload)
-	req, _ := http.NewRequest("POST", config.BackendDomain+"/api/v2/branch", bytes.NewBuffer(jsonPayload))
+	req, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, config.BackendDomain+"/api/v2/branch", bytes.NewBuffer(jsonPayload))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := helpers.DoAuthedRequest(req, token)
 	if err != nil {
@@ -230,7 +231,7 @@ func HandleUpdateBranch(w http.ResponseWriter, r *http.Request) {
 		payload["manager_id"] = helpers.ParseIntValue(mgr)
 	}
 	jsonPayload, _ := json.Marshal(payload)
-	req, _ := http.NewRequest("PUT", config.BackendDomain+"/api/v2/branch/"+id, bytes.NewBuffer(jsonPayload))
+	req, _ := http.NewRequestWithContext(r.Context(), http.MethodPut, config.BackendDomain+"/api/v2/branch/"+id, bytes.NewBuffer(jsonPayload))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := helpers.DoAuthedRequest(req, token)
 	if err != nil {
@@ -259,7 +260,7 @@ func HandleDeleteBranch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	req, _ := http.NewRequest("DELETE", config.BackendDomain+"/api/v2/branch/"+id, nil)
+	req, _ := http.NewRequestWithContext(r.Context(), http.MethodDelete, config.BackendDomain+"/api/v2/branch/"+id, nil)
 	resp, err := helpers.DoAuthedRequest(req, token)
 	if err != nil {
 		helpers.WriteErrorResponse(w, http.StatusInternalServerError, nil, "")

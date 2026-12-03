@@ -35,7 +35,7 @@ func HandleBillPDF(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	req, _ := http.NewRequest("GET", config.BackendDomain+"/api/v2/bill/pdf/"+id, nil)
+	req, _ := http.NewRequestWithContext(r.Context(), http.MethodGet, config.BackendDomain+"/api/v2/bill/pdf/"+id, nil)
 	resp, err := helpers.DoAuthedRequestWithRetry(req, sessionID.Value)
 	if err != nil {
 		if helpers.IsUnauthorizedError(err) {
@@ -76,7 +76,7 @@ func HandleCreditBill(w http.ResponseWriter, r *http.Request) {
 
 	// Credit bills use the same backend format, so use FetchBillDetail with the credit endpoint
 	// For now, fetch raw and parse like the regular bill
-	invoice, _, _, _, err := helpers.FetchCreditBillDetail(token, id)
+	invoice, _, _, _, err := helpers.FetchCreditBillDetailContext(r.Context(), token, id)
 	if err != nil {
 		if helpers.IsUnauthorizedError(err) {
 			helpers.HandleUnauthorized(w, r)
@@ -110,7 +110,7 @@ func HandleCreditBillPDF(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	req, _ := http.NewRequest("GET", config.BackendDomain+"/api/v2/bill/credit/pdf/"+id, nil)
+	req, _ := http.NewRequestWithContext(r.Context(), http.MethodGet, config.BackendDomain+"/api/v2/bill/credit/pdf/"+id, nil)
 	resp, err := helpers.DoAuthedRequestWithRetry(req, sessionID.Value)
 	if err != nil {
 		if helpers.IsUnauthorizedError(err) {

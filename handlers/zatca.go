@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -14,9 +15,66 @@ import (
 	"afrita/config"
 	"afrita/helpers"
 	"afrita/observability"
+	"afrita/resources"
 
 	"github.com/gorilla/mux"
 )
+
+const (
+	zatcaMsgUnauthorized   = "غير مصرح - يرجى تسجيل الدخول"
+	zatcaMsgSessionExpired = "انتهت الجلسة - يرجى تسجيل الدخول مرة أخرى"
+	zatcaMsgInvalidBranch  = "invalid branch ID"
+)
+
+// nullableString decodes a JSON string, null, or Go sql.NullString object
+// ({"String": "...", "Valid": true}) into a plain string.
+type nullableString string
+
+func (ns *nullableString) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		*ns = ""
+		return nil
+	}
+	if trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return err
+		}
+		*ns = nullableString(s)
+		return nil
+	}
+	var sqlNull struct {
+		String string `json:"String"`
+		Valid  bool   `json:"Valid"`
+	}
+	if err := json.Unmarshal(trimmed, &sqlNull); err != nil {
+		return err
+	}
+	if sqlNull.Valid {
+		*ns = nullableString(sqlNull.String)
+	} else {
+		*ns = ""
+	}
+	return nil
+}
+
+type zatcaUpstreamError struct {
+	StatusCode int
+	Err        error
+	Logged     bool
+}
+
+func (e *zatcaUpstreamError) Error() string {
+	if e.Err != nil {
+		return e.Err.Error()
+	}
+	return fmt.Sprintf("backend status %d", e.StatusCode)
+}
+
+func (e *zatcaUpstreamError) Unwrap() error {
+	return e.Err
+}
 
 // ZatcaBranchStatus holds the ZATCA status for a branch.
 // zatca_status: 0=deleted, 1=active, 2=expired, 3=not_active, 4=expiring_soon
@@ -54,10 +112,10 @@ type backendZatcaGetResponse struct {
 	ZatcaOnboardedAt  interface{} `json:"zatca_onboarded_at"`
 	Name              string      `json:"name"`
 	// Async onboarding-worker progress (added in dev schema). Backend may
-	// not yet expose these in older builds; in that case they decode as
-	// zero-values and are dropped from the response by `omitempty`.
-	OnboardState string `json:"onboard_state,omitempty"`
-	LastError    string `json:"last_error,omitempty"`
+	// not yet expose these in older builds or may serialize nullable DB
+	// columns as null / sql.NullString objects; nullableString handles all.
+	OnboardState nullableString `json:"onboard_state,omitempty"`
+	LastError    nullableString `json:"last_error,omitempty"`
 }
 
 // FetchZatcaConfigForBranch loads ZATCA config for a branch from the backend.
@@ -80,7 +138,11 @@ func FetchZatcaConfigForBranchContext(ctx context.Context, sessionID string, bra
 
 	resp, err := helpers.DoAuthedRequestWithRetry(req, sessionID)
 	if err != nil {
-		return nil, err
+		statusCode := http.StatusBadGateway
+		if helpers.IsUnauthorizedError(err) {
+			statusCode = http.StatusUnauthorized
+		}
+		return nil, &zatcaUpstreamError{StatusCode: statusCode, Err: err}
 	}
 	defer resp.Body.Close()
 
@@ -98,12 +160,15 @@ func FetchZatcaConfigForBranchContext(ctx context.Context, sessionID string, bra
 		upstreamErr := fmt.Errorf("backend status %d", resp.StatusCode)
 		observability.RecordSpanError(ctx, upstreamErr, resp.StatusCode)
 		logZatcaUpstreamError(ctx, "get_config", branchID, resp.StatusCode, observability.RedactString(string(body)))
-		return nil, upstreamErr
+		return nil, &zatcaUpstreamError{StatusCode: resp.StatusCode, Err: upstreamErr, Logged: true}
 	}
 
 	var br backendZatcaGetResponse
 	if err := json.NewDecoder(resp.Body).Decode(&br); err != nil {
-		return nil, fmt.Errorf("decode zatca config: %w", err)
+		return nil, &zatcaUpstreamError{
+			StatusCode: http.StatusBadGateway,
+			Err:        fmt.Errorf("decode zatca config: %w", err),
+		}
 	}
 
 	// Map backend aliases → frontend field names
@@ -129,8 +194,8 @@ func FetchZatcaConfigForBranchContext(ctx context.Context, sessionID string, bra
 		ZatcaStatus:  br.ZatcaStatus,
 		HasCSR:       br.CsrLen > 0,
 		HasProd:      br.ProdLen > 0,
-		OnboardState: br.OnboardState,
-		LastError:    br.LastError,
+		OnboardState: strings.TrimSpace(string(br.OnboardState)),
+		LastError:    strings.TrimSpace(string(br.LastError)),
 	}, nil
 }
 
@@ -142,29 +207,60 @@ func HandleGetZatcaConfig(w http.ResponseWriter, r *http.Request) {
 	if sessionID == "" {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusUnauthorized)
-		json.NewEncoder(w).Encode(map[string]string{"detail": "غير مصرح - يرجى تسجيل الدخول"})
+		_ = json.NewEncoder(w).Encode(map[string]string{"detail": zatcaMsgUnauthorized})
 		return
 	}
 
 	vars := mux.Vars(r)
 	branchID, err := strconv.Atoi(vars["id"])
 	if err != nil {
+		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
-		json.NewEncoder(w).Encode(map[string]string{"detail": "invalid branch ID"})
+		_ = json.NewEncoder(w).Encode(map[string]string{"detail": zatcaMsgInvalidBranch})
 		return
 	}
 
 	status, err := FetchZatcaConfigForBranchContext(r.Context(), sessionID, branchID)
 	if err != nil {
-		observability.RecordSpanError(r.Context(), err, 0)
-		logZatcaUpstreamError(r.Context(), "get_config", branchID, 0, observability.RedactString(err.Error()))
-		w.WriteHeader(http.StatusInternalServerError)
-		json.NewEncoder(w).Encode(map[string]string{"detail": "failed to load ZATCA config"})
+		httpStatus := http.StatusBadGateway
+		detail := "فشل الاتصال بالخادم للتحقق من إعدادات زاتكا"
+		logged := false
+		var upstreamErr *zatcaUpstreamError
+		if errors.As(err, &upstreamErr) {
+			logged = upstreamErr.Logged
+			switch upstreamErr.StatusCode {
+			case http.StatusUnauthorized:
+				httpStatus = http.StatusUnauthorized
+				detail = zatcaMsgSessionExpired
+			case http.StatusForbidden:
+				httpStatus = http.StatusForbidden
+				detail = "غير مصرح بالوصول لإعدادات زاتكا"
+			case http.StatusServiceUnavailable:
+				httpStatus = http.StatusServiceUnavailable
+				detail = "الخدمة غير متاحة مؤقتاً"
+			case http.StatusBadGateway, http.StatusGatewayTimeout:
+				httpStatus = http.StatusBadGateway
+				detail = "الخادم غير متاح حالياً"
+			default:
+				httpStatus = http.StatusBadGateway
+				detail = "فشل تحميل إعدادات زاتكا من الخادم"
+			}
+		} else if helpers.IsUnauthorizedError(err) {
+			httpStatus = http.StatusUnauthorized
+			detail = zatcaMsgSessionExpired
+		}
+		if !logged {
+			observability.RecordSpanError(r.Context(), err, httpStatus)
+			logZatcaUpstreamError(r.Context(), "get_config", branchID, httpStatus, observability.RedactString(err.Error()))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(httpStatus)
+		_ = json.NewEncoder(w).Encode(map[string]string{"detail": detail})
 		return
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]interface{}{
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"detail": status,
 	})
 }
@@ -355,28 +451,44 @@ func HandleZatcaOnboard(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(resp.StatusCode)
 
-	// Backend 200 means: OTP accepted, onboarding queued for async processing.
+	// Backend 200/202 means: OTP accepted, onboarding queued for async processing.
 	// The DB row is updated later by the worker — zatca_status stays 3 until
 	// onboard_state transitions through csr → compliance → invoices → done.
 	// Only when the worker finishes does zatca_status flip to 1 (active).
-	// So we MUST NOT claim "active" here. We surface a "processing" flag and
-	// the client polls GET /api/zatca/branch/:id for the real status.
-	if len(respBody) > 0 {
-		w.Write(respBody)
-		return
-	}
-	if resp.StatusCode == http.StatusOK {
-		json.NewEncoder(w).Encode(map[string]interface{}{
-			"detail":        "تم إرسال الطلب — جاري ربط الفرع بنظام زاتكا، قد يستغرق ذلك دقيقة",
+	// So we MUST NOT claim "active" here, even if an upstream response body
+	// includes raw English text or an optimistic status. Always return a clean
+	// user-facing localized message + processing=true + zatca_status=3 +
+	// in-progress onboard_state so the browser polls GET /api/zatca/branch/:id.
+	if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusAccepted {
+		onboardState := "csr"
+		if len(respBody) > 0 {
+			var upstream struct {
+				OnboardState nullableString `json:"onboard_state"`
+			}
+			if err := json.Unmarshal(respBody, &upstream); err == nil {
+				switch strings.TrimSpace(string(upstream.OnboardState)) {
+				case "csr", "compliance", "invoices":
+					onboardState = strings.TrimSpace(string(upstream.OnboardState))
+				}
+			}
+		}
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"detail":        resources.L("tpl.settings.zatca_onboard_accepted"),
 			"processing":    true,
 			"zatca_status":  3, // remains not_active until worker confirms
-			"onboard_state": "csr",
+			"onboard_state": onboardState,
 		})
 		return
 	}
-	json.NewEncoder(w).Encode(map[string]string{
+
+	w.WriteHeader(resp.StatusCode)
+	if len(respBody) > 0 {
+		_, _ = w.Write(respBody)
+		return
+	}
+	_ = json.NewEncoder(w).Encode(map[string]string{
 		"detail": fmt.Sprintf("خطأ من الخادم (HTTP %d)", resp.StatusCode),
 	})
 }

@@ -26,6 +26,7 @@ const (
 // templateFuncs provides custom functions available in all templates.
 var templateFuncs = template.FuncMap{
 	"L":   resources.L,
+	"LEN": resources.LEN,
 	"add": func(a, b int) int { return a + b },
 	"sub": func(a, b int) int { return a - b },
 	"mul": func(a, b interface{}) float64 {

@@ -1638,6 +1638,13 @@ func ParseBillRaw(raw map[string]interface{}, id string) (models.Invoice, []mode
 	if v, ok := CoerceFloat(raw["credit_state"]); ok {
 		inv.CreditState = int(v)
 	}
+	if v, ok := CoerceFloat(raw["credit_note_id"]); ok && v > 0 {
+		inv.CreditNoteID = int(v)
+	} else if cn, ok := raw["credit_note"].(map[string]interface{}); ok {
+		if v, ok := CoerceFloat(cn["id"]); ok && v > 0 {
+			inv.CreditNoteID = int(v)
+		}
+	}
 	if v, ok := CoerceFloat(raw["total"]); ok {
 		inv.Total = v
 	}
@@ -1672,6 +1679,13 @@ func ParseBillRaw(raw map[string]interface{}, id string) (models.Invoice, []mode
 		inv.EffectiveDate.Time = ed
 		inv.EffectiveDate.Valid = true
 	}
+
+	inv.CreatedBy = extractAuditIntPtr(raw["created_by"])
+	inv.UpdatedBy = extractAuditIntPtr(raw["updated_by"])
+	inv.CreatedByName = extractAuditString(raw["created_by_name"])
+	inv.UpdatedByName = extractAuditString(raw["updated_by_name"])
+	inv.CreatedAt = extractAuditString(raw["created_at"])
+	inv.UpdatedAt = extractAuditString(raw["updated_at"])
 
 	products := parseBillItems(raw["products"])
 	manualProducts := parseBillItems(raw["manual_products"])
@@ -1811,7 +1825,22 @@ func FetchProductsContext(ctx context.Context, token string) ([]models.Product, 
 		if value, ok := CoerceFloat(item["article_id"]); ok {
 			partID = int(value)
 		}
-		converted = append(converted, models.Product{ID: id, PartID: partID, PartName: partName, Quantity: qty, Price: price, CostPrice: costPrice, ShelfNumber: shelfNumber, StoreID: storeID})
+		converted = append(converted, models.Product{
+			ID:            id,
+			PartID:        partID,
+			PartName:      partName,
+			Quantity:      qty,
+			Price:         price,
+			CostPrice:     costPrice,
+			ShelfNumber:   shelfNumber,
+			StoreID:       storeID,
+			CreatedBy:     extractAuditIntPtr(item["created_by"]),
+			UpdatedBy:     extractAuditIntPtr(item["updated_by"]),
+			CreatedByName: extractAuditString(item["created_by_name"]),
+			UpdatedByName: extractAuditString(item["updated_by_name"]),
+			CreatedAt:     extractAuditString(item["created_at"]),
+			UpdatedAt:     extractAuditString(item["updated_at"]),
+		})
 	}
 
 	APICache.Set("products", converted, CacheTTLProducts)
@@ -1963,58 +1992,142 @@ func decodeSupplierList(body []byte) ([]models.Supplier, error) {
 
 	suppliers := make([]models.Supplier, 0, len(rawList))
 	for _, m := range rawList {
-		s := models.Supplier{}
-		if v, ok := CoerceFloat(m["id"]); ok {
-			s.ID = int(v)
-		}
-		if v, ok := m["name"].(string); ok {
-			s.Name = v
-		}
-		if v, ok := m["email"].(string); ok {
-			s.Email = v
-		}
-		if v, ok := m["address"].(string); ok {
-			s.Address = v
-		}
-		if v, ok := m["short_address"].(string); ok {
-			s.ShortAddress = v
-		}
-		if v, ok := m["phone_number"].(string); ok {
-			s.PhoneNumber = v
-		}
-		if v, ok := m["number"].(string); ok {
-			s.Number = v
-		}
-		if v, ok := m["vat_number"].(string); ok {
-			s.VATNumber = v
-		}
-		if v, ok := m["commercial_registration"].(string); ok {
-			s.CR = v
-		}
-		if v, ok := m["bank_account"].(string); ok {
-			s.BankAccount = v
-		}
-		if v, ok := CoerceFloat(m["preferred_payment_method"]); ok {
-			s.PreferredPaymentMethod = int(v)
-		}
-		if v, ok := m["is_post_paid"].(bool); ok {
-			s.IsPostPaid = v
-		}
-		if v, ok := CoerceFloat(m["payment_terms_days"]); ok {
-			s.PaymentTermsDays = int(v)
-		}
-		if v, ok := CoerceFloat(m["credit_limit"]); ok {
-			s.CreditLimit = int(v)
-		}
-		if v, ok := m["created_at"].(string); ok {
-			s.CreatedAt = v
-		}
-		if v, ok := m["updated_at"].(string); ok {
-			s.UpdatedAt = v
-		}
-		suppliers = append(suppliers, s)
+		suppliers = append(suppliers, decodeSupplierMap(m))
 	}
 	return suppliers, nil
+}
+
+func decodeSupplierMap(m map[string]interface{}) models.Supplier {
+	s := models.Supplier{}
+	if v, ok := CoerceFloat(m["id"]); ok {
+		s.ID = int(v)
+	}
+	if v, ok := m["name"].(string); ok {
+		s.Name = v
+	}
+	if v, ok := m["email"].(string); ok {
+		s.Email = v
+	}
+	if v, ok := m["address"].(string); ok {
+		s.Address = v
+	}
+	if v, ok := m["short_address"].(string); ok {
+		s.ShortAddress = v
+	}
+	if v, ok := m["phone_number"].(string); ok {
+		s.PhoneNumber = v
+	}
+	if v, ok := m["number"].(string); ok {
+		s.Number = v
+	}
+	if v, ok := m["vat_number"].(string); ok {
+		s.VATNumber = v
+	}
+	if v, ok := m["commercial_registration"].(string); ok {
+		s.CR = v
+	}
+	if v, ok := m["bank_account"].(string); ok {
+		s.BankAccount = v
+	}
+	if v, ok := CoerceFloat(m["preferred_payment_method"]); ok {
+		s.PreferredPaymentMethod = int(v)
+	}
+	if v, ok := m["is_post_paid"].(bool); ok {
+		s.IsPostPaid = v
+	}
+	if v, ok := CoerceFloat(m["payment_terms_days"]); ok {
+		s.PaymentTermsDays = int(v)
+	}
+	if v, ok := CoerceFloat(m["credit_limit"]); ok {
+		s.CreditLimit = int(v)
+	}
+	s.CreatedAt = extractAuditString(m["created_at"])
+	s.UpdatedAt = extractAuditString(m["updated_at"])
+	s.CreatedBy = extractAuditIntPtr(m["created_by"])
+	s.UpdatedBy = extractAuditIntPtr(m["updated_by"])
+	s.CreatedByName = extractAuditString(m["created_by_name"])
+	s.UpdatedByName = extractAuditString(m["updated_by_name"])
+	return s
+}
+
+// FetchSupplierByIDContext retrieves a single supplier by ID via
+// GET /api/v2/supplier/:id (including full audit metadata).
+func FetchSupplierByIDContext(ctx context.Context, token string, id int) (models.Supplier, error) {
+	req, err := http.NewRequestWithContext(normalizeCtx(ctx), http.MethodGet, fmt.Sprintf("%s/api/v2/supplier/%d", config.BackendDomain, id), nil)
+	if err != nil {
+		return models.Supplier{}, fmt.Errorf("new request: %w", err)
+	}
+	resp, err := DoAuthedRequest(req, token)
+	if err != nil {
+		return models.Supplier{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return models.Supplier{}, fmt.Errorf("backend status %d", resp.StatusCode)
+	}
+	bodyBytes, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return models.Supplier{}, err
+	}
+	var raw map[string]interface{}
+	if err := json.Unmarshal(bodyBytes, &raw); err != nil {
+		return models.Supplier{}, fmt.Errorf("decode supplier: %w", err)
+	}
+	for _, key := range []string{"detail", "data"} {
+		if inner, ok := raw[key].(map[string]interface{}); ok {
+			if s := decodeSupplierMap(inner); s.ID > 0 {
+				return s, nil
+			}
+		}
+	}
+	s := decodeSupplierMap(raw)
+	if s.ID == 0 {
+		return models.Supplier{}, fmt.Errorf("supplier not found in response")
+	}
+	return s, nil
+}
+
+func extractAuditIntPtr(v interface{}) *int {
+	if v == nil {
+		return nil
+	}
+	if n, ok := CoerceFloat(v); ok {
+		i := int(n)
+		return &i
+	}
+	if m, ok := v.(map[string]interface{}); ok {
+		if valid, ok := m["Valid"].(bool); ok && valid {
+			if n, ok := CoerceFloat(m["Int64"]); ok {
+				i := int(n)
+				return &i
+			}
+			if n, ok := CoerceFloat(m["Int32"]); ok {
+				i := int(n)
+				return &i
+			}
+		}
+	}
+	return nil
+}
+
+func extractAuditString(v interface{}) string {
+	if v == nil {
+		return ""
+	}
+	if s, ok := v.(string); ok {
+		return strings.TrimSpace(s)
+	}
+	if m, ok := v.(map[string]interface{}); ok {
+		if valid, ok := m["Valid"].(bool); ok && valid {
+			if s, ok := m["String"].(string); ok {
+				return strings.TrimSpace(s)
+			}
+			if s, ok := m["Time"].(string); ok {
+				return strings.TrimSpace(s)
+			}
+		}
+	}
+	return ""
 }
 
 func FetchClients(token string) ([]models.Client, error) {
@@ -2297,6 +2410,47 @@ func FetchBranchLinkedStoreContext(ctx context.Context, token string, branchID i
 		return models.Store{}, false
 	}
 	return store, true
+}
+
+// FetchBranchByIDContext retrieves a single branch by ID via
+// GET /api/v2/branch/:id (including linked stores and audit metadata).
+func FetchBranchByIDContext(ctx context.Context, token string, id int) (models.Branch, error) {
+	req, err := http.NewRequestWithContext(normalizeCtx(ctx), http.MethodGet, fmt.Sprintf("%s/api/v2/branch/%d", config.BackendDomain, id), nil)
+	if err != nil {
+		return models.Branch{}, fmt.Errorf("new request: %w", err)
+	}
+	resp, err := DoAuthedRequest(req, token)
+	if err != nil {
+		return models.Branch{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return models.Branch{}, fmt.Errorf("backend status %d", resp.StatusCode)
+	}
+	bodyBytes, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return models.Branch{}, err
+	}
+	var wrapper struct {
+		Detail models.Branch `json:"detail"`
+		Data   models.Branch `json:"data"`
+	}
+	if err := json.Unmarshal(bodyBytes, &wrapper); err == nil {
+		if wrapper.Detail.ID != 0 {
+			return wrapper.Detail, nil
+		}
+		if wrapper.Data.ID != 0 {
+			return wrapper.Data, nil
+		}
+	}
+	var direct models.Branch
+	if err := json.Unmarshal(bodyBytes, &direct); err != nil {
+		return models.Branch{}, fmt.Errorf("decode branch: %w", err)
+	}
+	if direct.ID == 0 {
+		return models.Branch{}, fmt.Errorf("branch not found in response")
+	}
+	return direct, nil
 }
 
 // FetchBranches retrieves the list of branches from the backend.

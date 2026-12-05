@@ -63,8 +63,11 @@
     </div>
     {{ end }}
 
+    {{ template "audit-metadata" dict "entity" .order }}
+
     <div class="detail-actions">
         <a href="{{ printf "/dashboard/orders/%d/edit" .order.ID }}" class="btn btn-filled">{{ L "tpl.edit" }}</a>
+        {{ template "audit-history-link" dict "entity_type" "order" "entity_id" .order.ID "user_role" .user_role "is_admin" .isAdmin }}
         <a href="/dashboard/orders" class="btn btn-outlined">{{ L "tpl.back" }}</a>
     </div>
 </div>

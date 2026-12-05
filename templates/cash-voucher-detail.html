@@ -39,6 +39,7 @@
                     onclick="return confirm('{{ L "cash_voucher.post_success" }}?')">{{ L "cash_voucher_status.posted" }}</button>
             </form>
             {{ end }}
+            {{ template "audit-history-link" dict "entity_type" "cash_voucher" "entity_id" .id "user_role" .user_role "is_admin" .isAdmin }}
         </div>
     </div>
 
@@ -118,5 +119,7 @@
         </div>
     </div>
     {{ end }}
+
+    {{ template "audit-metadata" dict "entity" .voucher }}
 </div>
 {{ end }}

@@ -248,6 +248,12 @@ func HandleOrderDetail(w http.ResponseWriter, r *http.Request) {
 		"Total":          coerceFloat(raw["total"]),
 		"Note":           coerceString(raw["note"]),
 		"Status":         coerceString(raw["status"]),
+		"CreatedBy":      coerceInt(raw["created_by"]),
+		"UpdatedBy":      coerceInt(raw["updated_by"]),
+		"CreatedByName":  coerceString(raw["created_by_name"]),
+		"UpdatedByName":  coerceString(raw["updated_by_name"]),
+		"CreatedAt":      coerceString(raw["created_at"]),
+		"UpdatedAt":      coerceString(raw["updated_at"]),
 	}
 
 	// Build items array if present

@@ -1,0 +1,328 @@
+{{ define "content" }}
+{{ $et := "" }}{{ $eid := "" }}{{ $act := "" }}{{ $uid := "" }}{{ $bid := "" }}{{ $tid := "" }}{{ $from := "" }}{{ $to := "" }}
+{{ with .Filters }}
+    {{ $et = .EntityType }}
+    {{ $eid = .EntityID }}
+    {{ $act = .Action }}
+    {{ $uid = .ActorUserID }}
+    {{ $bid = .BranchID }}
+    {{ $tid = .TraceID }}
+    {{ $from = .FromDate }}
+    {{ $to = .ToDate }}
+{{ end }}
+
+<nav class="flex items-center gap-2 text-sm mb-4" style="color: var(--md-sys-color-on-surface-variant)" aria-label="Breadcrumb">
+    <a href="/dashboard" class="hover:underline">{{ L "nav.dashboard" }}</a>
+    <span>/</span>
+    <span style="color: var(--md-sys-color-on-surface)">{{ L "nav.audit_logs" }}</span>
+</nav>
+
+<div class="space-y-6">
+    <!-- Header -->
+    <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+            <h1 class="text-2xl font-bold" style="color: var(--md-sys-color-on-surface)">{{ L "audit.title" }}</h1>
+            <p class="text-sm mt-0.5" style="color: var(--md-sys-color-on-surface-variant)">{{ L "audit.subtitle" }}</p>
+        </div>
+    </div>
+
+    <!-- Error banner (soft-fail) -->
+    {{ template "error-alert" . }}
+
+    <!-- Filter Form -->
+    <form method="GET" action="/dashboard/audit-logs" class="section-card">
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div>
+                <label for="audit-entity-type" class="block text-xs font-medium mb-1" style="color: var(--md-sys-color-on-surface-variant)">
+                    {{ L "audit.filter_entity_type" }}
+                </label>
+                <select id="audit-entity-type" name="entity_type"
+                    class="w-full px-3 py-2 rounded-lg text-sm border"
+                    style="background: var(--md-sys-color-surface); border-color: var(--md-sys-color-outline-variant); color: var(--md-sys-color-on-surface)">
+                    <option value="">{{ L "audit.filter_all" }}</option>
+                    <option value="bill" {{ if eq $et "bill" }}selected{{ end }}>{{ L "audit.entity.bill" }}</option>
+                    <option value="credit_note" {{ if eq $et "credit_note" }}selected{{ end }}>{{ L "audit.entity.credit_note" }}</option>
+                    <option value="purchase_bill" {{ if eq $et "purchase_bill" }}selected{{ end }}>{{ L "audit.entity.purchase_bill" }}</option>
+                    <option value="cash_voucher" {{ if eq $et "cash_voucher" }}selected{{ end }}>{{ L "audit.entity.cash_voucher" }}</option>
+                    <option value="product" {{ if eq $et "product" }}selected{{ end }}>{{ L "audit.entity.product" }}</option>
+                    <option value="stock" {{ if eq $et "stock" }}selected{{ end }}>{{ L "audit.entity.stock" }}</option>
+                    <option value="client" {{ if eq $et "client" }}selected{{ end }}>{{ L "audit.entity.client" }}</option>
+                    <option value="supplier" {{ if eq $et "supplier" }}selected{{ end }}>{{ L "audit.entity.supplier" }}</option>
+                    <option value="store" {{ if eq $et "store" }}selected{{ end }}>{{ L "audit.entity.store" }}</option>
+                    <option value="branch" {{ if eq $et "branch" }}selected{{ end }}>{{ L "audit.entity.branch" }}</option>
+                    <option value="branch_zatca_config" {{ if eq $et "branch_zatca_config" }}selected{{ end }}>{{ L "audit.entity.branch_zatca_config" }}</option>
+                    <option value="company" {{ if eq $et "company" }}selected{{ end }}>{{ L "audit.entity.company" }}</option>
+                    <option value="settings" {{ if eq $et "settings" }}selected{{ end }}>{{ L "audit.entity.settings" }}</option>
+                    <option value="order" {{ if eq $et "order" }}selected{{ end }}>{{ L "audit.entity.order" }}</option>
+                    <option value="user" {{ if eq $et "user" }}selected{{ end }}>{{ L "audit.entity.user" }}</option>
+                </select>
+            </div>
+
+            <div>
+                <label for="audit-entity-id" class="block text-xs font-medium mb-1" style="color: var(--md-sys-color-on-surface-variant)">
+                    {{ L "audit.filter_entity_id" }}
+                </label>
+                <input id="audit-entity-id" name="entity_id" type="text" value="{{ $eid }}" dir="ltr"
+                    placeholder="e.g. 456"
+                    class="w-full px-3 py-2 rounded-lg text-sm border"
+                    style="background: var(--md-sys-color-surface); border-color: var(--md-sys-color-outline-variant); color: var(--md-sys-color-on-surface)">
+            </div>
+
+            <div>
+                <label for="audit-action" class="block text-xs font-medium mb-1" style="color: var(--md-sys-color-on-surface-variant)">
+                    {{ L "audit.filter_action" }}
+                </label>
+                <input id="audit-action" name="action" type="text" value="{{ $act }}" dir="ltr"
+                    placeholder="create, update, finalize..."
+                    class="w-full px-3 py-2 rounded-lg text-sm border"
+                    style="background: var(--md-sys-color-surface); border-color: var(--md-sys-color-outline-variant); color: var(--md-sys-color-on-surface)">
+            </div>
+
+            <div>
+                <label for="audit-actor-id" class="block text-xs font-medium mb-1" style="color: var(--md-sys-color-on-surface-variant)">
+                    {{ L "audit.filter_actor_user_id" }}
+                </label>
+                <input id="audit-actor-id" name="actor_user_id" type="number" min="1" value="{{ $uid }}" dir="ltr"
+                    placeholder="1"
+                    class="w-full px-3 py-2 rounded-lg text-sm border"
+                    style="background: var(--md-sys-color-surface); border-color: var(--md-sys-color-outline-variant); color: var(--md-sys-color-on-surface)">
+            </div>
+
+            <div>
+                <label for="audit-trace-id" class="block text-xs font-medium mb-1" style="color: var(--md-sys-color-on-surface-variant)">
+                    {{ L "audit.filter_trace_id" }}
+                </label>
+                <input id="audit-trace-id" name="trace_id" type="text" value="{{ $tid }}" dir="ltr"
+                    placeholder="4bf92f3577b34da6..."
+                    class="w-full px-3 py-2 rounded-lg text-sm font-mono border"
+                    style="background: var(--md-sys-color-surface); border-color: var(--md-sys-color-outline-variant); color: var(--md-sys-color-on-surface)">
+            </div>
+
+            <div>
+                <label for="audit-from" class="block text-xs font-medium mb-1" style="color: var(--md-sys-color-on-surface-variant)">
+                    {{ L "audit.filter_from" }}
+                </label>
+                <input id="audit-from" name="from" type="date" value="{{ $from }}" dir="ltr"
+                    class="w-full px-3 py-2 rounded-lg text-sm border"
+                    style="background: var(--md-sys-color-surface); border-color: var(--md-sys-color-outline-variant); color: var(--md-sys-color-on-surface)">
+            </div>
+
+            <div>
+                <label for="audit-to" class="block text-xs font-medium mb-1" style="color: var(--md-sys-color-on-surface-variant)">
+                    {{ L "audit.filter_to" }}
+                </label>
+                <input id="audit-to" name="to" type="date" value="{{ $to }}" dir="ltr"
+                    class="w-full px-3 py-2 rounded-lg text-sm border"
+                    style="background: var(--md-sys-color-surface); border-color: var(--md-sys-color-outline-variant); color: var(--md-sys-color-on-surface)">
+            </div>
+
+            {{ if $bid }}
+            <input type="hidden" name="branch_id" value="{{ $bid }}">
+            {{ end }}
+
+            <div class="flex items-end gap-2">
+                <button type="submit" class="btn btn-filled btn-sm flex-1 justify-center">
+                    {{ L "audit.apply" }}
+                </button>
+                <a href="/dashboard/audit-logs" class="btn btn-outlined btn-sm justify-center">
+                    {{ L "audit.reset" }}
+                </a>
+            </div>
+        </div>
+    </form>
+
+    <!-- Audit Entries Table -->
+    <div class="rounded-xl overflow-hidden" style="background: var(--md-sys-color-surface-container); border: 1px solid var(--md-sys-color-outline-variant)">
+        {{ if .Entries }}
+        <div class="overflow-x-auto">
+            <table class="w-full text-sm" aria-label="{{ L "audit.table_label" }}">
+                <thead>
+                    <tr style="background: var(--md-sys-color-surface-container-highest)">
+                        <th scope="col" class="px-4 py-2.5 text-start font-medium whitespace-nowrap" style="color: var(--md-sys-color-on-surface-variant)">{{ L "audit.col_timestamp" }}</th>
+                        <th scope="col" class="px-4 py-2.5 text-start font-medium whitespace-nowrap" style="color: var(--md-sys-color-on-surface-variant)">{{ L "audit.col_actor" }}</th>
+                        <th scope="col" class="px-4 py-2.5 text-start font-medium whitespace-nowrap" style="color: var(--md-sys-color-on-surface-variant)">{{ L "audit.col_action" }}</th>
+                        <th scope="col" class="px-4 py-2.5 text-start font-medium whitespace-nowrap" style="color: var(--md-sys-color-on-surface-variant)">{{ L "audit.col_target" }}</th>
+                        <th scope="col" class="px-4 py-2.5 text-start font-medium whitespace-nowrap" style="color: var(--md-sys-color-on-surface-variant)">{{ L "audit.col_changed_fields" }}</th>
+                        <th scope="col" class="px-4 py-2.5 text-start font-medium whitespace-nowrap" style="color: var(--md-sys-color-on-surface-variant)">{{ L "audit.col_trace_id" }}</th>
+                        <th scope="col" class="px-4 py-2.5 text-start font-medium whitespace-nowrap" style="color: var(--md-sys-color-on-surface-variant)">{{ L "audit.col_details" }}</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {{ range .Entries }}
+                    <tr style="border-top: 1px solid var(--md-sys-color-outline-variant)" class="align-top">
+                        <!-- Timestamp -->
+                        <td class="px-4 py-3 text-xs font-mono whitespace-nowrap" dir="ltr" style="color: var(--md-sys-color-on-surface-variant)" title="{{ .OccurredAt }}">
+                            {{ .FormattedOccurredAt }}
+                        </td>
+
+                        <!-- Actor -->
+                        <td class="px-4 py-3 whitespace-nowrap">
+                            <div class="font-medium text-sm" style="color: var(--md-sys-color-on-surface)">
+                                {{ if .ActorUsername }}{{ .ActorUsername }}{{ else if .ActorUserID }}#{{ derefInt .ActorUserID }}{{ else }}—{{ end }}
+                            </div>
+                            {{ if .ActorRole }}
+                            <span class="inline-block mt-0.5 px-2 py-0.5 rounded-full text-[11px] font-medium"
+                                style="background: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container)">
+                                {{ .ActorRole }}
+                            </span>
+                            {{ end }}
+                        </td>
+
+                        <!-- Action -->
+                        <td class="px-4 py-3 whitespace-nowrap">
+                            <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold {{ .ActionBadgeClass }}">
+                                {{ .Action }}
+                            </span>
+                        </td>
+
+                        <!-- Target -->
+                        <td class="px-4 py-3 whitespace-nowrap">
+                            {{ $targetURL := .TargetURL }}
+                            <span class="text-xs font-mono px-1.5 py-0.5 rounded"
+                                style="background: var(--md-sys-color-surface-container-high); color: var(--md-sys-color-on-surface)">
+                                {{ .EntityType }}
+                            </span>
+                            {{ if .EntityID }}
+                                {{ if $targetURL }}
+                                <a href="{{ $targetURL }}" class="font-mono text-xs font-semibold hover:underline ms-1" style="color: var(--md-sys-color-primary)">#{{ .EntityID }}</a>
+                                {{ else }}
+                                <span class="font-mono text-xs ms-1" style="color: var(--md-sys-color-on-surface-variant)">#{{ .EntityID }}</span>
+                                {{ end }}
+                            {{ end }}
+                        </td>
+
+                        <!-- Changed Fields -->
+                        <td class="px-4 py-3">
+                            {{ if .ChangedFields }}
+                            <div class="flex flex-wrap gap-1 max-w-xs">
+                                {{ range .ChangedFields }}
+                                <span class="inline-block px-2 py-0.5 rounded-full text-[11px] font-mono"
+                                    style="background: var(--md-sys-color-primary-container); color: var(--md-sys-color-on-primary-container)">
+                                    {{ . }}
+                                </span>
+                                {{ end }}
+                            </div>
+                            {{ else }}
+                            <span class="text-xs" style="color: var(--md-sys-color-on-surface-variant)">—</span>
+                            {{ end }}
+                        </td>
+
+                        <!-- Trace ID -->
+                        <td class="px-4 py-3 whitespace-nowrap">
+                            {{ if .TraceID }}
+                            <div class="inline-flex items-center gap-1.5">
+                                <code dir="ltr" class="text-xs font-mono" style="color: var(--md-sys-color-on-surface-variant)" title="{{ .TraceID }}">{{ .ShortTraceID }}</code>
+                                <button type="button"
+                                    class="px-2 py-0.5 rounded text-[11px] font-medium border transition"
+                                    style="border-color: var(--md-sys-color-outline-variant); color: var(--md-sys-color-primary); background: var(--md-sys-color-surface)"
+                                    data-copy-trace="{{ .TraceID }}"
+                                    data-label-copy="{{ L "audit.copy_trace" }}"
+                                    data-label-copied="{{ L "audit.copied" }}"
+                                    aria-label="{{ L "audit.copy_trace" }}"
+                                    onclick="copyAuditTrace(this)">{{ L "audit.copy_trace" }}</button>
+                            </div>
+                            {{ else }}
+                            <span class="text-xs" style="color: var(--md-sys-color-on-surface-variant)">—</span>
+                            {{ end }}
+                        </td>
+
+                        <!-- Expandable Diff -->
+                        <td class="px-4 py-3">
+                            {{ if or .HasDiff .Reason .RequestID }}
+                            <details class="text-xs">
+                                <summary class="cursor-pointer font-medium select-none" style="color: var(--md-sys-color-primary)">
+                                    {{ L "audit.view_diff" }}
+                                </summary>
+                                <div class="mt-2 space-y-2 min-w-[260px] max-w-md">
+                                    {{ if .Reason }}
+                                    <div class="p-2 rounded" style="background: var(--md-sys-color-surface-container-high)">
+                                        <span class="font-semibold">{{ L "audit.reason" }}:</span>
+                                        <span>{{ .Reason }}</span>
+                                    </div>
+                                    {{ end }}
+                                    {{ if .HasOldValues }}
+                                    <div>
+                                        <div class="font-semibold mb-1" style="color: var(--md-sys-color-error)">{{ L "audit.old_values" }}</div>
+                                        <pre dir="ltr" class="p-2 rounded overflow-x-auto text-[11px] font-mono whitespace-pre-wrap break-all"
+                                            style="background: var(--md-sys-color-surface-container-highest); color: var(--md-sys-color-on-surface)">{{ .FormattedOldValues }}</pre>
+                                    </div>
+                                    {{ end }}
+                                    {{ if .HasNewValues }}
+                                    <div>
+                                        <div class="font-semibold mb-1" style="color: var(--md-sys-color-success)">{{ L "audit.new_values" }}</div>
+                                        <pre dir="ltr" class="p-2 rounded overflow-x-auto text-[11px] font-mono whitespace-pre-wrap break-all"
+                                            style="background: var(--md-sys-color-surface-container-highest); color: var(--md-sys-color-on-surface)">{{ .FormattedNewValues }}</pre>
+                                    </div>
+                                    {{ end }}
+                                    {{ if .RequestID }}
+                                    <div class="text-[11px]" style="color: var(--md-sys-color-on-surface-variant)">
+                                        <span>{{ L "audit.request_id" }}:</span>
+                                        <code dir="ltr">{{ .RequestID }}</code>
+                                    </div>
+                                    {{ end }}
+                                </div>
+                            </details>
+                            {{ else }}
+                            <span class="text-xs" style="color: var(--md-sys-color-on-surface-variant)">—</span>
+                            {{ end }}
+                        </td>
+                    </tr>
+                    {{ end }}
+                </tbody>
+            </table>
+        </div>
+
+        <!-- Pagination: Load Older -->
+        {{ if and .HasMore .NextPageURL }}
+        <div class="px-5 py-3 flex items-center justify-center" style="border-top: 1px solid var(--md-sys-color-outline-variant); background: var(--md-sys-color-surface-container-high)">
+            <a href="{{ .NextPageURL }}"
+               data-before-id="{{ .NextBeforeID }}"
+               class="btn btn-tonal btn-sm">
+                {{ L "audit.load_older" }}
+            </a>
+        </div>
+        {{ end }}
+        {{ else }}
+        <!-- Empty State -->
+        <div class="text-center py-12 px-4">
+            <svg aria-hidden="true" class="w-12 h-12 mx-auto mb-3 opacity-60" style="color: var(--md-sys-color-on-surface-variant)" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+            </svg>
+            <h3 class="text-base font-semibold mb-1" style="color: var(--md-sys-color-on-surface)">{{ L "audit.empty_title" }}</h3>
+            <p class="text-sm" style="color: var(--md-sys-color-on-surface-variant)">{{ L "audit.empty_subtitle" }}</p>
+        </div>
+        {{ end }}
+    </div>
+</div>
+
+<script>
+    function copyAuditTrace(btn) {
+        if (!btn) return;
+        var val = btn.getAttribute('data-copy-trace') || '';
+        if (!val) return;
+        var copyLabel = btn.getAttribute('data-label-copy') || 'Copy';
+        var copiedLabel = btn.getAttribute('data-label-copied') || 'Copied';
+
+        function showCopied() {
+            btn.textContent = copiedLabel;
+            setTimeout(function () {
+                btn.textContent = copyLabel;
+            }, 1500);
+        }
+
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(val).then(showCopied).catch(function () {});
+        } else {
+            var ta = document.createElement('textarea');
+            ta.value = val;
+            ta.setAttribute('readonly', '');
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.select();
+            try { document.execCommand('copy'); showCopied(); } catch (e) {}
+            document.body.removeChild(ta);
+        }
+    }
+</script>
+{{ end }}

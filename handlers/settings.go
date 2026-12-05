@@ -407,22 +407,32 @@ func HandleSettingsPage(w http.ResponseWriter, r *http.Request) {
 	// Load ZATCA config per branch
 	zatcaByBranch := map[int]map[string]string{}
 	zatcaStatusByBranch := map[int]int{}
+	zatcaOnboardStateByBranch := map[int]string{}
+	zatcaLastErrorByBranch := map[int]string{}
 	for _, b := range branches {
 		status, err := FetchZatcaConfigForBranchContext(ctx, sessionID, b.ID)
-		if err == nil {
+		if err == nil && status != nil {
 			zatcaByBranch[b.ID] = status.Config
 			zatcaStatusByBranch[b.ID] = status.ZatcaStatus
+			if status.OnboardState != "" {
+				zatcaOnboardStateByBranch[b.ID] = status.OnboardState
+			}
+			if status.LastError != "" {
+				zatcaLastErrorByBranch[b.ID] = status.LastError
+			}
 		}
 	}
 
 	helpers.Render(w, r, "settings", map[string]interface{}{
-		"title":               "الإعدادات",
-		"Settings":            settings,
-		"Branches":            branches,
-		"Stores":              stores,
-		"ZatcaByBranch":       zatcaByBranch,
-		"ZatcaStatusByBranch": zatcaStatusByBranch,
-		"sales_import_off":    !salesImportEnabled,
+		"title":                     "الإعدادات",
+		"Settings":                  settings,
+		"Branches":                  branches,
+		"Stores":                    stores,
+		"ZatcaByBranch":             zatcaByBranch,
+		"ZatcaStatusByBranch":       zatcaStatusByBranch,
+		"ZatcaOnboardStateByBranch": zatcaOnboardStateByBranch,
+		"ZatcaLastErrorByBranch":    zatcaLastErrorByBranch,
+		"sales_import_off":          !salesImportEnabled,
 	})
 }
 

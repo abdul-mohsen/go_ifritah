@@ -1561,7 +1561,14 @@ var labels = map[string]Label{
 	"tpl.settings.zatca_step_invoices":     {Ar: "اختبار الفواتير", En: "Test invoices"},
 	"tpl.settings.zatca_step_done":         {Ar: "تم بنجاح", En: "Done"},
 	"tpl.settings.zatca_step_failed":       {Ar: "فشل الربط", En: "Onboarding failed"},
+	"tpl.settings.zatca_onboard_accepted":  {Ar: "تم إرسال الطلب — جاري ربط الفرع بنظام زاتكا، قد يستغرق ذلك دقيقة", En: "Request accepted — connecting branch to ZATCA, this may take up to a minute"},
+	"tpl.settings.zatca_poll_timeout":      {Ar: "استغرقت عملية الربط وقتاً أطول من المتوقع. يمكنك إغلاق النافذة والتحقق من الحالة لاحقاً.", En: "Onboarding is taking longer than expected. You can close this dialog and check the status shortly."},
+	"tpl.settings.zatca_poll_server_error": {Ar: "تعذر الاتصال بالخادم للتحقق من حالة الربط. يرجى المحاولة مرة أخرى لاحقاً.", En: "Unable to reach the server to check onboarding status. Please try again later."},
+	"tpl.settings.zatca_poll_auth_error":   {Ar: "انتهت صلاحية الجلسة أو لا توجد صلاحية للتحقق من حالة الربط. يرجى إعادة تسجيل الدخول.", En: "Session expired or unauthorized to check onboarding status. Please sign in again."},
+	"tpl.settings.zatca_last_error_label":  {Ar: "فشلت آخر محاولة ربط:", En: "Last onboarding attempt failed:"},
+	"tpl.settings.zatca_otp_digits_error":  {Ar: "رمز التحقق OTP يجب أن يكون 6 أرقام", En: "OTP must be 6 digits"},
 	"ui.done":                              {Ar: "تم", En: "Done"},
+	"ui.close":                             {Ar: "إغلاق", En: "Close"},
 
 	// ── ZATCA Monitor Page ───────────────────────────────────
 	"zatca_monitor.title":              {Ar: "مراقبة زاتكا", En: "ZATCA Monitor"},

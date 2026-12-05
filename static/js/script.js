@@ -22,11 +22,19 @@
 
         let toast = document.createElement('div');
         toast.className = 'toast toast-' + type;
-        toast.innerHTML = (ICONS[type] || ICONS.error) +
-            '<span>' + message + '</span>' +
-            '<button class="toast-close">&times;</button>';
+        toast.innerHTML = ICONS[type] || ICONS.error;
 
-        toast.querySelector('.toast-close').onclick = function () {
+        let msgSpan = document.createElement('span');
+        msgSpan.textContent = String(message);
+        toast.appendChild(msgSpan);
+
+        let closeBtn = document.createElement('button');
+        closeBtn.className = 'toast-close';
+        closeBtn.type = 'button';
+        closeBtn.textContent = '\u00D7';
+        toast.appendChild(closeBtn);
+
+        closeBtn.onclick = function () {
             toast.classList.add('toast-out');
             setTimeout(function () { toast.remove(); }, 300);
         };

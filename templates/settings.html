@@ -502,6 +502,12 @@
                 </a>
             </div>
 
+            <!-- ZATCA Onboarding State Banner (shown on failure or active async onboarding) -->
+            <div id="zatca-onboard-banner" class="hidden mb-4 p-3 rounded-lg border text-sm" role="status" aria-live="polite">
+                <span id="zatca-onboard-banner-title" class="font-semibold"></span>
+                <span id="zatca-onboard-banner-msg" class="ms-1"></span>
+            </div>
+
             <!-- ── Company Info (saved separately from per-branch ZATCA config) ── -->
             <!-- Maps to `company` table: name, name_ar, vat_registration_number, commercial_registration_number, business_category. -->
             <!-- Arabic legal name is REQUIRED on every ZATCA e-invoice (CompanyNameAR / SellerInfo.NameAR). -->
@@ -834,17 +840,24 @@
                         </button>
                     </div>
                 </div>
-                <!-- Success state: animated checkmark -->
+                <!-- Processing / Connected / Poll-stopped state -->
                 <div id="zatca-otp-success-state" class="hidden text-center py-4">
-                    <div class="w-16 h-16 mx-auto mb-4 rounded-full flex items-center justify-center bg-blue-100">
-                        <svg aria-hidden="true" class="w-8 h-8 text-blue-600 animate-spin" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+                    <div id="zatca-otp-status-icon-wrap" class="w-16 h-16 mx-auto mb-4 rounded-full flex items-center justify-center bg-blue-100">
+                        <svg id="zatca-otp-spinner-icon" aria-hidden="true" class="w-8 h-8 text-blue-600 animate-spin" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
                             <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
                             <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
                         </svg>
+                        <svg id="zatca-otp-check-icon" aria-hidden="true" class="w-8 h-8 text-green-600 hidden" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"></path>
+                        </svg>
+                        <svg id="zatca-otp-warn-icon" aria-hidden="true" class="w-8 h-8 text-amber-600 hidden" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01M10.29 3.86l-8.6 14.86A1 1 0 002.56 20h18.88a1 1 0 00.87-1.28l-8.6-14.86a1 1 0 00-1.72 0z"></path>
+                        </svg>
                     </div>
-                    <h3 class="text-lg font-bold mb-1" style="color: var(--md-sys-color-on-surface)">{{ L "tpl.settings.zatca_processing_title" }}</h3>
-                    <p class="text-sm" style="color: var(--md-sys-color-on-surface-variant)">{{ L "tpl.settings.zatca_processing_desc" }}</p>
-                    <button type="button" onclick="closeZatcaOtpModal()" class="mt-4 px-6 py-2 rounded-xl text-white font-medium" style="background: var(--md-sys-color-primary)">
+                    <h3 id="zatca-otp-status-title" class="text-lg font-bold mb-1" style="color: var(--md-sys-color-on-surface)">{{ L "tpl.settings.zatca_processing_title" }}</h3>
+                    <p id="zatca-otp-status-desc" class="text-sm" style="color: var(--md-sys-color-on-surface-variant)">{{ L "tpl.settings.zatca_processing_desc" }}</p>
+                    <p id="zatca-otp-step-text" class="text-xs font-medium mt-2 hidden" style="color: var(--md-sys-color-primary)"></p>
+                    <button type="button" id="zatca-otp-done-btn" onclick="closeZatcaOtpModal()" class="mt-4 px-6 py-2 rounded-xl text-white font-medium" style="background: var(--md-sys-color-primary)">
                         {{ L "ui.done" }}
                     </button>
                 </div>
@@ -1073,6 +1086,157 @@
         {{ range $id, $status := .ZatcaStatusByBranch }}
         zatcaStatusByBranch[{{ $id }}] = {{ $status }};
         {{ end }}
+
+        // ZATCA async onboarding state and last error per branch (server-rendered via safe JSON)
+        var zatcaOnboardStateByBranch = {{ if .ZatcaOnboardStateByBranch }}{{ json .ZatcaOnboardStateByBranch }}{{ else }}{}{{ end }};
+        var zatcaLastErrorByBranch = {{ if .ZatcaLastErrorByBranch }}{{ json .ZatcaLastErrorByBranch }}{{ else }}{}{{ end }};
+
+        // Bilingual AR/EN labels for ZATCA onboarding progress, errors, and polling
+        var zatcaLabels = {
+            ar: {
+                onboard_accepted: '{{ L "tpl.settings.zatca_onboard_accepted" }}',
+                processing_title: '{{ L "tpl.settings.zatca_processing_title" }}',
+                processing_desc:  '{{ L "tpl.settings.zatca_processing_desc" }}',
+                connected_title:  '{{ L "tpl.settings.zatca_connected_title" }}',
+                connected_desc:   '{{ L "tpl.settings.zatca_connected_desc" }}',
+                step_csr:         '{{ L "tpl.settings.zatca_step_csr" }}',
+                step_compliance:  '{{ L "tpl.settings.zatca_step_compliance" }}',
+                step_invoices:    '{{ L "tpl.settings.zatca_step_invoices" }}',
+                step_done:        '{{ L "tpl.settings.zatca_step_done" }}',
+                step_failed:      '{{ L "tpl.settings.zatca_step_failed" }}',
+                poll_timeout:     '{{ L "tpl.settings.zatca_poll_timeout" }}',
+                poll_server_error:'{{ L "tpl.settings.zatca_poll_server_error" }}',
+                poll_auth_error:  '{{ L "tpl.settings.zatca_poll_auth_error" }}',
+                last_error_label: '{{ L "tpl.settings.zatca_last_error_label" }}',
+                otp_digits_error: '{{ L "tpl.settings.zatca_otp_digits_error" }}',
+                server_conn_error:'{{ L "auth.server_connection_error" }}',
+                done:             '{{ L "ui.done" }}',
+                close:            '{{ L "ui.close" }}'
+            },
+            en: {
+                onboard_accepted: '{{ LEN "tpl.settings.zatca_onboard_accepted" }}',
+                processing_title: '{{ LEN "tpl.settings.zatca_processing_title" }}',
+                processing_desc:  '{{ LEN "tpl.settings.zatca_processing_desc" }}',
+                connected_title:  '{{ LEN "tpl.settings.zatca_connected_title" }}',
+                connected_desc:   '{{ LEN "tpl.settings.zatca_connected_desc" }}',
+                step_csr:         '{{ LEN "tpl.settings.zatca_step_csr" }}',
+                step_compliance:  '{{ LEN "tpl.settings.zatca_step_compliance" }}',
+                step_invoices:    '{{ LEN "tpl.settings.zatca_step_invoices" }}',
+                step_done:        '{{ LEN "tpl.settings.zatca_step_done" }}',
+                step_failed:      '{{ LEN "tpl.settings.zatca_step_failed" }}',
+                poll_timeout:     '{{ LEN "tpl.settings.zatca_poll_timeout" }}',
+                poll_server_error:'{{ LEN "tpl.settings.zatca_poll_server_error" }}',
+                poll_auth_error:  '{{ LEN "tpl.settings.zatca_poll_auth_error" }}',
+                last_error_label: '{{ LEN "tpl.settings.zatca_last_error_label" }}',
+                otp_digits_error: '{{ LEN "tpl.settings.zatca_otp_digits_error" }}',
+                server_conn_error:'{{ LEN "auth.server_connection_error" }}',
+                done:             '{{ LEN "ui.done" }}',
+                close:            '{{ LEN "ui.close" }}'
+            }
+        };
+
+        function zatcaGetLang() {
+            if (window.i18n && typeof window.i18n.getLang === 'function') {
+                return window.i18n.getLang();
+            }
+            try {
+                var stored = localStorage.getItem('afrita_lang');
+                if (stored) return stored;
+            } catch (e) {}
+            return 'ar';
+        }
+
+        function zatcaL(key) {
+            var lang = zatcaGetLang();
+            var table = zatcaLabels[lang] || zatcaLabels.ar;
+            return (table && table[key]) || (zatcaLabels.ar && zatcaLabels.ar[key]) || key;
+        }
+
+        // Detect expired-session redirects from TokenRefreshMiddleware (303 -> /),
+        // which fetch() follows to a 200 OK HTML login page. Self-redirects to
+        // /api/zatca/branch/... after a successful token refresh return false.
+        function isLoginRedirect(resp) {
+            if (!resp || !resp.redirected || !resp.url) return false;
+            try {
+                var origin = (window.location && window.location.origin) ? window.location.origin : 'http://localhost';
+                return new URL(resp.url, origin).pathname === '/';
+            } catch (e) {
+                return false;
+            }
+        }
+
+        // Single-flight ZATCA onboarding poller state
+        var zatcaPollTimer = null;
+        var zatcaPollController = null;
+        var zatcaPollBranchId = null;
+        var zatcaPollToken = 0;
+        var isSubmittingZatcaOtp = false;
+
+        var ZATCA_POLL_INTERVAL_VISIBLE_MS = 3000;
+        var ZATCA_POLL_INTERVAL_HIDDEN_MS = 10000;
+        var ZATCA_POLL_MAX_ATTEMPTS = 30;
+        var ZATCA_POLL_MAX_CONSECUTIVE_ERRORS = 3;
+        var ZATCA_POLL_BACKOFF_MS = [3000, 6000, 12000];
+
+        function isZatcaInProgressState(state) {
+            return state === 'csr' || state === 'compliance' || state === 'invoices';
+        }
+
+        function zatcaStepLabel(state) {
+            if (state === 'csr') return zatcaL('step_csr');
+            if (state === 'compliance') return zatcaL('step_compliance');
+            if (state === 'invoices') return zatcaL('step_invoices');
+            if (state === 'done') return zatcaL('step_done');
+            if (state === 'failed') return zatcaL('step_failed');
+            return '';
+        }
+
+        function stopZatcaOnboardPolling() {
+            zatcaPollToken++;
+            if (zatcaPollTimer !== null) {
+                clearTimeout(zatcaPollTimer);
+                zatcaPollTimer = null;
+            }
+            if (zatcaPollController) {
+                try { zatcaPollController.abort(); } catch (e) {}
+                zatcaPollController = null;
+            }
+            zatcaPollBranchId = null;
+        }
+
+        function renderZatcaOnboardBanner(branchId, state, msg) {
+            var banner = document.getElementById('zatca-onboard-banner');
+            var titleEl = document.getElementById('zatca-onboard-banner-title');
+            var msgEl = document.getElementById('zatca-onboard-banner-msg');
+            if (!banner || !titleEl || !msgEl) return;
+
+            var activeBranchId = document.getElementById('zatca-branch-id')
+                ? String(document.getElementById('zatca-branch-id').value)
+                : '';
+            if (branchId && activeBranchId && String(branchId) !== activeBranchId) return;
+
+            if (state === 'failed') {
+                banner.className = 'mb-4 p-3 rounded-lg border text-sm bg-red-50 text-red-700 border-red-200';
+                titleEl.textContent = zatcaL('last_error_label');
+                msgEl.textContent = msg || zatcaL('step_failed');
+                return;
+            }
+            if (isZatcaInProgressState(state)) {
+                banner.className = 'mb-4 p-3 rounded-lg border text-sm bg-blue-50 text-blue-700 border-blue-200';
+                titleEl.textContent = zatcaL('processing_title');
+                msgEl.textContent = zatcaStepLabel(state);
+                return;
+            }
+            if (state === 'timeout') {
+                banner.className = 'mb-4 p-3 rounded-lg border text-sm bg-amber-50 text-amber-800 border-amber-200';
+                titleEl.textContent = '';
+                msgEl.textContent = msg || zatcaL('poll_timeout');
+                return;
+            }
+            banner.className = 'hidden mb-4 p-3 rounded-lg border text-sm';
+            titleEl.textContent = '';
+            msgEl.textContent = '';
+        }
 
         var zatcaFieldNames = [
             "csr_org_identifier", "csr_org_unit", "csr_org_name",
@@ -1461,6 +1625,7 @@
         };
 
         window.switchZatcaBranch = function(branchId) {
+            stopZatcaOnboardPolling();
             document.getElementById('zatca-branch-id').value = branchId;
             // Update the "create store" deep link so the new store is
             // pre-linked to this branch (fixes: user adds a store but
@@ -1507,6 +1672,21 @@
             var status = zatcaStatusByBranch[branchId] || 3;
             updateZatcaStatusBadge(status);
             checkZatcaConnectReady();
+
+            // Surface persisted failure state or resume a single bounded poll
+            // if onboarding is currently in progress for this branch.
+            var onboardState = zatcaOnboardStateByBranch[branchId] || '';
+            var lastError = zatcaLastErrorByBranch[branchId] || '';
+            if (status === 1 || onboardState === 'done') {
+                renderZatcaOnboardBanner(branchId, 'done', '');
+            } else if (onboardState === 'failed') {
+                renderZatcaOnboardBanner(branchId, 'failed', lastError || zatcaL('step_failed'));
+            } else if (isZatcaInProgressState(onboardState)) {
+                renderZatcaOnboardBanner(branchId, onboardState, '');
+                pollZatcaOnboardStatus(branchId);
+            } else {
+                renderZatcaOnboardBanner(branchId, '', '');
+            }
         };
 
         // Attach input listeners to ALL required fields for live enable/disable
@@ -1520,6 +1700,127 @@
                 el.addEventListener('blur', checkZatcaConnectReady);
             }
         });
+
+        function updateZatcaModalProgressStep(state) {
+            var stepEl = document.getElementById('zatca-otp-step-text');
+            if (!stepEl) return;
+            var label = zatcaStepLabel(state);
+            if (label) {
+                stepEl.textContent = label;
+                stepEl.classList.remove('hidden');
+            } else {
+                stepEl.textContent = '';
+                stepEl.classList.add('hidden');
+            }
+        }
+
+        function setZatcaModalStatusVisual(kind) {
+            var wrap = document.getElementById('zatca-otp-status-icon-wrap');
+            var spinner = document.getElementById('zatca-otp-spinner-icon');
+            var check = document.getElementById('zatca-otp-check-icon');
+            var warn = document.getElementById('zatca-otp-warn-icon');
+            if (spinner) spinner.classList.toggle('hidden', kind !== 'processing');
+            if (check) check.classList.toggle('hidden', kind !== 'connected');
+            if (warn) warn.classList.toggle('hidden', kind !== 'warning');
+            if (wrap) {
+                var bgClass = 'bg-blue-100';
+                if (kind === 'connected') bgClass = 'bg-green-100';
+                else if (kind === 'warning') bgClass = 'bg-amber-100';
+                wrap.className = 'w-16 h-16 mx-auto mb-4 rounded-full flex items-center justify-center ' + bgClass;
+            }
+        }
+
+        function showZatcaModalProcessingState(stepState) {
+            var formState = document.getElementById('zatca-otp-form-state');
+            var successState = document.getElementById('zatca-otp-success-state');
+            var titleEl = document.getElementById('zatca-otp-status-title');
+            var descEl = document.getElementById('zatca-otp-status-desc');
+            var doneBtn = document.getElementById('zatca-otp-done-btn');
+            if (formState) formState.classList.add('hidden');
+            if (successState) successState.classList.remove('hidden');
+            setZatcaModalStatusVisual('processing');
+            if (titleEl) titleEl.textContent = zatcaL('processing_title');
+            if (descEl) descEl.textContent = zatcaL('processing_desc');
+            if (doneBtn) doneBtn.textContent = zatcaL('done');
+            updateZatcaModalProgressStep(stepState || 'csr');
+        }
+
+        function showZatcaModalConnectedState() {
+            var formState = document.getElementById('zatca-otp-form-state');
+            var successState = document.getElementById('zatca-otp-success-state');
+            var titleEl = document.getElementById('zatca-otp-status-title');
+            var descEl = document.getElementById('zatca-otp-status-desc');
+            var doneBtn = document.getElementById('zatca-otp-done-btn');
+            if (formState) formState.classList.add('hidden');
+            if (successState) successState.classList.remove('hidden');
+            setZatcaModalStatusVisual('connected');
+            if (titleEl) titleEl.textContent = zatcaL('connected_title');
+            if (descEl) descEl.textContent = zatcaL('connected_desc');
+            if (doneBtn) doneBtn.textContent = zatcaL('done');
+            updateZatcaModalProgressStep('');
+        }
+
+        function isActiveZatcaBranch(branchId) {
+            var el = document.getElementById('zatca-branch-id');
+            return Boolean(el && String(el.value) === String(branchId));
+        }
+
+        function isZatcaPollActiveForBranch(branchId) {
+            return Boolean(
+                branchId &&
+                zatcaPollBranchId === String(branchId) &&
+                (zatcaPollTimer !== null || zatcaPollController !== null)
+            );
+        }
+
+        function isUserEditingZatcaOtpForm() {
+            var modal = document.getElementById('zatca-otp-modal');
+            var formState = document.getElementById('zatca-otp-form-state');
+            return Boolean(
+                modal && !modal.classList.contains('hidden') &&
+                formState && !formState.classList.contains('hidden')
+            );
+        }
+
+        function showZatcaModalPollError(titleText, msgText) {
+            if (isUserEditingZatcaOtpForm()) return;
+            var formState = document.getElementById('zatca-otp-form-state');
+            var successState = document.getElementById('zatca-otp-success-state');
+            var titleEl = document.getElementById('zatca-otp-status-title');
+            var descEl = document.getElementById('zatca-otp-status-desc');
+            var doneBtn = document.getElementById('zatca-otp-done-btn');
+            if (formState) formState.classList.add('hidden');
+            if (successState) successState.classList.remove('hidden');
+            setZatcaModalStatusVisual('warning');
+            if (titleEl) titleEl.textContent = titleText;
+            if (descEl) descEl.textContent = msgText;
+            if (doneBtn) doneBtn.textContent = zatcaL('close');
+            updateZatcaModalProgressStep('');
+        }
+
+        function showZatcaModalFailureState(errText) {
+            if (isUserEditingZatcaOtpForm()) return;
+            var formState = document.getElementById('zatca-otp-form-state');
+            var successState = document.getElementById('zatca-otp-success-state');
+            var errEl = document.getElementById('zatca-otp-error');
+            var inputEl = document.getElementById('zatca-otp-input');
+            var submitBtn = document.getElementById('zatca-otp-submit');
+            var modal = document.getElementById('zatca-otp-modal');
+
+            if (successState) successState.classList.add('hidden');
+            if (formState) formState.classList.remove('hidden');
+            if (errEl) {
+                errEl.textContent = errText || zatcaL('step_failed');
+                errEl.classList.remove('hidden');
+            }
+            if (submitBtn) submitBtn.disabled = isSubmittingZatcaOtp;
+            if (inputEl && !isSubmittingZatcaOtp) {
+                inputEl.value = '';
+                if (modal && !modal.classList.contains('hidden')) {
+                    inputEl.focus();
+                }
+            }
+        }
 
         // ── OTP Modal ──
         window.openZatcaOtpModal = function() {
@@ -1570,9 +1871,24 @@
                 var modal = document.getElementById('zatca-otp-modal');
                 modal.classList.remove('hidden');
                 modal.classList.add('flex');
-                document.getElementById('zatca-otp-input').value = '';
-                document.getElementById('zatca-otp-error').classList.add('hidden');
-                setTimeout(function() { document.getElementById('zatca-otp-input').focus(); }, 100);
+                var currentBranchId = document.getElementById('zatca-branch-id')
+                    ? document.getElementById('zatca-branch-id').value
+                    : '';
+                if (isZatcaPollActiveForBranch(currentBranchId)) {
+                    showZatcaModalProcessingState(zatcaOnboardStateByBranch[currentBranchId] || 'csr');
+                    return;
+                }
+                document.getElementById('zatca-otp-form-state').classList.remove('hidden');
+                document.getElementById('zatca-otp-success-state').classList.add('hidden');
+                var submitBtn = document.getElementById('zatca-otp-submit');
+                if (submitBtn) submitBtn.disabled = isSubmittingZatcaOtp;
+                if (!isSubmittingZatcaOtp) {
+                    document.getElementById('zatca-otp-input').value = '';
+                    var errEl = document.getElementById('zatca-otp-error');
+                    errEl.textContent = '';
+                    errEl.classList.add('hidden');
+                    setTimeout(function() { document.getElementById('zatca-otp-input').focus(); }, 100);
+                }
             });
         };
 
@@ -1585,14 +1901,28 @@
             document.getElementById('zatca-otp-success-state').classList.add('hidden');
         };
 
+        // Prevent pressing Enter in the OTP field from submitting the outer settings form
+        var otpInputField = document.getElementById('zatca-otp-input');
+        if (otpInputField) {
+            otpInputField.addEventListener('keydown', function(e) {
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    submitZatcaOtp();
+                }
+            });
+        }
+
         window.submitZatcaOtp = function() {
+            if (isSubmittingZatcaOtp) return;
+
             var otp = document.getElementById('zatca-otp-input').value.trim();
             var errEl = document.getElementById('zatca-otp-error');
             if (otp.length !== 6 || !/^\d{6}$/.test(otp)) {
-                errEl.textContent = 'OTP يجب أن يكون 6 أرقام';
+                errEl.textContent = zatcaL('otp_digits_error');
                 errEl.classList.remove('hidden');
                 return;
             }
+            errEl.textContent = '';
             errEl.classList.add('hidden');
 
             var branchId = document.getElementById('zatca-branch-id').value;
@@ -1602,82 +1932,268 @@
                 return;
             }
 
+            // Cancel any in-flight poll before starting a new onboarding request
+            stopZatcaOnboardPolling();
+            isSubmittingZatcaOtp = true;
+
             var btn = document.getElementById('zatca-otp-submit');
             var origHtml = btn.innerHTML;
             btn.disabled = true;
             btn.innerHTML = '<svg class="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path></svg> {{ L "tpl.settings.zatca_onboarding" }}';
 
-            fetch('/api/zatca/branch/' + branchId + '/onboard', {
+            fetch('/api/zatca/branch/' + encodeURIComponent(branchId) + '/onboard', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfValue },
                 body: JSON.stringify({ otp: otp })
             })
-            .then(function(r) { return r.json().then(function(data) { return { status: r.status, data: data }; }); })
+            .then(function(r) {
+                if (isLoginRedirect(r)) {
+                    return { status: 401, data: { detail: zatcaL('poll_auth_error') } };
+                }
+                return r.json()
+                    .catch(function() { return null; })
+                    .then(function(data) { return { status: r.status, data: data }; });
+            })
             .then(function(result) {
+                isSubmittingZatcaOtp = false;
                 btn.disabled = false;
                 btn.innerHTML = origHtml;
-                if (result.status === 200) {
+                if (result.status === 200 && result.data && result.data.processing === true) {
                     // Backend has accepted the OTP and queued onboarding for
                     // async processing. The DB row's zatca_status will only
                     // flip to 1 (active) once the worker finishes generating
                     // the CSR, calling ZATCA compliance + production APIs and
                     // submitting the test invoices. Show "in progress" and
                     // poll the GET endpoint until terminal state is reached.
-                    document.getElementById('zatca-otp-form-state').classList.add('hidden');
-                    document.getElementById('zatca-otp-success-state').classList.remove('hidden');
+                    var initialState = (result.data && result.data.onboard_state) || 'csr';
+                    zatcaOnboardStateByBranch[branchId] = initialState;
+                    zatcaLastErrorByBranch[branchId] = '';
+                    if (!isActiveZatcaBranch(branchId)) {
+                        return;
+                    }
+                    showZatcaModalProcessingState(initialState);
+                    renderZatcaOnboardBanner(branchId, initialState, '');
+                    var acceptedMsg = (zatcaGetLang() === 'en')
+                        ? zatcaL('onboard_accepted')
+                        : ((result.data && result.data.detail) || zatcaL('onboard_accepted'));
                     if (typeof showToast === 'function') {
-                        showToast(result.data.detail || '{{ L "tpl.settings.zatca_processing_desc" }}', 'info');
+                        showToast(acceptedMsg, 'info');
                     }
                     pollZatcaOnboardStatus(branchId);
                 } else {
-                    var errMsg = (result.data && (result.data.detail || result.data.error)) || 'فشل الربط';
+                    if (!isActiveZatcaBranch(branchId)) {
+                        return;
+                    }
+                    var errMsg = (result.data && (result.data.detail || result.data.error)) || zatcaL('step_failed');
                     errEl.textContent = errMsg;
                     errEl.classList.remove('hidden');
                     if (typeof showToast === 'function') showToast(errMsg, 'error');
                 }
             })
             .catch(function() {
+                isSubmittingZatcaOtp = false;
                 btn.disabled = false;
                 btn.innerHTML = origHtml;
-                errEl.textContent = 'خطأ في الاتصال بالخادم';
+                if (!isActiveZatcaBranch(branchId)) {
+                    return;
+                }
+                var connErr = zatcaL('server_conn_error');
+                errEl.textContent = connErr;
                 errEl.classList.remove('hidden');
+                if (typeof showToast === 'function') showToast(connErr, 'error');
             });
         };
 
-        // Poll backend GET /api/zatca/branch/:id every 3s for up to 2 minutes
-        // looking for a terminal onboard_state (done|failed) or zatca_status
-        // change away from 3 (not_active). Stops on first terminal signal.
+        // Single-flight, cancellable recursive setTimeout poller for
+        // GET /api/zatca/branch/:id. Waits for each fetch to settle before
+        // scheduling the next tick, backs off on 5xx/network errors (3s->6s->12s)
+        // with hard stop after 3 consecutive failures, stops immediately on
+        // 401/403/404 or terminal onboard_state (done|failed) / zatca_status===1,
+        // and caps at 30 attempts (~90s visible).
         function pollZatcaOnboardStatus(branchId) {
+            stopZatcaOnboardPolling();
+            if (!branchId) return;
+
+            var myToken = zatcaPollToken;
+            zatcaPollBranchId = String(branchId);
             var attempts = 0;
-            var maxAttempts = 40; // 40 * 3s = 120s
-            var iv = setInterval(function() {
+            var consecutiveErrors = 0;
+
+            function isStale() {
+                return myToken !== zatcaPollToken;
+            }
+
+            function scheduleNext(delayMs) {
+                if (isStale()) return;
+                zatcaPollTimer = setTimeout(pollOnce, delayMs);
+            }
+
+            function handlePollFailure(statusCode) {
+                if (isStale()) return;
+                if (statusCode === 401 || statusCode === 403 || statusCode === 404) {
+                    stopZatcaOnboardPolling();
+                    var stopMsg = (statusCode === 401 || statusCode === 403)
+                        ? zatcaL('poll_auth_error')
+                        : zatcaL('poll_server_error');
+                    showZatcaModalPollError(zatcaL('step_failed'), stopMsg);
+                    renderZatcaOnboardBanner(branchId, 'failed', stopMsg);
+                    if (typeof showToast === 'function') showToast(stopMsg, 'error');
+                    return;
+                }
+
+                consecutiveErrors++;
+                if (consecutiveErrors >= ZATCA_POLL_MAX_CONSECUTIVE_ERRORS) {
+                    stopZatcaOnboardPolling();
+                    var srvMsg = zatcaL('poll_server_error');
+                    showZatcaModalPollError(zatcaL('step_failed'), srvMsg);
+                    renderZatcaOnboardBanner(branchId, 'failed', srvMsg);
+                    if (typeof showToast === 'function') showToast(srvMsg, 'error');
+                    return;
+                }
+
+                if (attempts >= ZATCA_POLL_MAX_ATTEMPTS) {
+                    stopZatcaOnboardPolling();
+                    var timeoutMsg = zatcaL('poll_timeout');
+                    showZatcaModalPollError(zatcaL('processing_title'), timeoutMsg);
+                    renderZatcaOnboardBanner(branchId, 'timeout', timeoutMsg);
+                    if (typeof showToast === 'function') showToast(timeoutMsg, 'warning');
+                    return;
+                }
+
+                var backoffIdx = Math.min(consecutiveErrors - 1, ZATCA_POLL_BACKOFF_MS.length - 1);
+                var backoffMs = ZATCA_POLL_BACKOFF_MS[backoffIdx];
+                scheduleNext(document.hidden ? Math.max(backoffMs, ZATCA_POLL_INTERVAL_HIDDEN_MS) : backoffMs);
+            }
+
+            function pollOnce() {
+                if (isStale()) return;
+                zatcaPollTimer = null;
+
+                if (attempts >= ZATCA_POLL_MAX_ATTEMPTS) {
+                    stopZatcaOnboardPolling();
+                    var timeoutMsg = zatcaL('poll_timeout');
+                    showZatcaModalPollError(zatcaL('processing_title'), timeoutMsg);
+                    renderZatcaOnboardBanner(branchId, 'timeout', timeoutMsg);
+                    if (typeof showToast === 'function') showToast(timeoutMsg, 'warning');
+                    return;
+                }
+
                 attempts++;
-                fetch('/api/zatca/branch/' + branchId, { credentials: 'same-origin' })
-                    .then(function(r) { return r.ok ? r.json() : null; })
+                var controller = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+                zatcaPollController = controller;
+
+                var fetchOpts = { credentials: 'same-origin', cache: 'no-store' };
+                if (controller) fetchOpts.signal = controller.signal;
+
+                fetch('/api/zatca/branch/' + encodeURIComponent(branchId), fetchOpts)
+                    .then(function(r) {
+                        if (isStale()) return null;
+                        if (isLoginRedirect(r)) {
+                            handlePollFailure(401);
+                            return null;
+                        }
+                        if (r.status === 401 || r.status === 403 || r.status === 404) {
+                            handlePollFailure(r.status);
+                            return null;
+                        }
+                        if (!r.ok) {
+                            handlePollFailure(r.status);
+                            return null;
+                        }
+                        return r.json().catch(function() {
+                            handlePollFailure(r.status);
+                            return null;
+                        });
+                    })
                     .then(function(payload) {
-                        if (!payload || !payload.detail) return;
+                        if (isStale() || !payload) return;
+                        if (!payload.detail) {
+                            handlePollFailure(0);
+                            return;
+                        }
+                        consecutiveErrors = 0;
+
                         var s = payload.detail;
                         var status = s.zatca_status;
-                        var state = s.onboard_state || '';
+                        var state = (s.onboard_state || '').trim();
+                        var lastError = (s.last_error || '').trim();
+
                         zatcaStatusByBranch[branchId] = status;
-                        updateZatcaStatusBadge(status);
-                        if (state === 'failed' || (status && status !== 3)) {
-                            clearInterval(iv);
-                            if (state === 'failed') {
-                                if (typeof showToast === 'function') {
-                                    showToast(s.last_error || '{{ L "tpl.settings.zatca_step_failed" }}', 'error');
-                                }
-                            } else if (status === 1) {
-                                if (typeof showToast === 'function') {
-                                    showToast('{{ L "tpl.settings.zatca_connected_desc" }}', 'success');
-                                }
-                            }
+                        zatcaOnboardStateByBranch[branchId] = state;
+                        zatcaLastErrorByBranch[branchId] = lastError;
+
+                        var activeBranchEl = document.getElementById('zatca-branch-id');
+                        if (activeBranchEl && String(activeBranchEl.value) !== String(branchId)) {
+                            stopZatcaOnboardPolling();
+                            return;
                         }
-                        if (attempts >= maxAttempts) clearInterval(iv);
+
+                        // Happy path: onboard_state === 'done' OR zatca_status === 1
+                        if (state === 'done' || status === 1) {
+                            stopZatcaOnboardPolling();
+                            zatcaStatusByBranch[branchId] = 1;
+                            zatcaOnboardStateByBranch[branchId] = 'done';
+                            zatcaLastErrorByBranch[branchId] = '';
+                            updateZatcaStatusBadge(1);
+                            renderZatcaOnboardBanner(branchId, 'done', '');
+                            showZatcaModalConnectedState();
+                            if (typeof showToast === 'function') {
+                                showToast(zatcaL('connected_desc'), 'success');
+                            }
+                            return;
+                        }
+
+                        // Wrong-OTP / failure path: onboard_state === 'failed'
+                        if (state === 'failed') {
+                            stopZatcaOnboardPolling();
+                            var effectiveStatus = status || 3;
+                            zatcaStatusByBranch[branchId] = effectiveStatus;
+                            updateZatcaStatusBadge(effectiveStatus);
+                            var errText = lastError || zatcaL('step_failed');
+                            renderZatcaOnboardBanner(branchId, 'failed', errText);
+                            showZatcaModalFailureState(errText);
+                            if (typeof showToast === 'function') {
+                                showToast(errText, 'error');
+                            }
+                            return;
+                        }
+
+                        // In-progress states (csr | compliance | invoices)
+                        updateZatcaStatusBadge(status || 3);
+                        if (isZatcaInProgressState(state)) {
+                            updateZatcaModalProgressStep(state);
+                            renderZatcaOnboardBanner(branchId, state, '');
+                        }
+
+                        if (attempts >= ZATCA_POLL_MAX_ATTEMPTS) {
+                            stopZatcaOnboardPolling();
+                            var timeoutMsg = zatcaL('poll_timeout');
+                            showZatcaModalPollError(zatcaL('processing_title'), timeoutMsg);
+                            renderZatcaOnboardBanner(branchId, 'timeout', timeoutMsg);
+                            if (typeof showToast === 'function') showToast(timeoutMsg, 'warning');
+                            return;
+                        }
+
+                        scheduleNext(document.hidden ? ZATCA_POLL_INTERVAL_HIDDEN_MS : ZATCA_POLL_INTERVAL_VISIBLE_MS);
                     })
-                    .catch(function() {});
-            }, 3000);
+                    .catch(function(err) {
+                        if (isStale()) return;
+                        if (err && err.name === 'AbortError') return;
+                        handlePollFailure(0);
+                    })
+                    .finally(function() {
+                        if (zatcaPollController === controller) {
+                            zatcaPollController = null;
+                        }
+                    });
+            }
+
+            scheduleNext(document.hidden ? ZATCA_POLL_INTERVAL_HIDDEN_MS : ZATCA_POLL_INTERVAL_VISIBLE_MS);
         }
+
+        // Stop polling cleanly when leaving or hiding the page
+        window.addEventListener('beforeunload', stopZatcaOnboardPolling);
+        window.addEventListener('pagehide', stopZatcaOnboardPolling);
 
         // Close modal on Escape key
         document.addEventListener('keydown', function(e) {

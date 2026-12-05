@@ -259,7 +259,17 @@ func HandleSupplierDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	supplier, found := findSupplierByID(r.Context(), token, id)
+	var supplier models.Supplier
+	found := false
+	if idInt, err := strconv.Atoi(id); err == nil && idInt > 0 {
+		if s, err := helpers.FetchSupplierByIDContext(r.Context(), token, idInt); err == nil && s.ID > 0 {
+			supplier = s
+			found = true
+		}
+	}
+	if !found {
+		supplier, found = findSupplierByID(r.Context(), token, id)
+	}
 	if !found {
 		supplier = models.Supplier{ID: helpers.ParseIntValue(id), Name: "مورد #" + id}
 	}

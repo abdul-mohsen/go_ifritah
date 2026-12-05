@@ -88,8 +88,10 @@
         </div>
         {{ end }}
     </div>
+    {{ template "audit-metadata" dict "entity" .client }}
     <div class="detail-actions">
         <a href="{{ printf "/dashboard/clients/%s/edit" .client.ID }}" class="btn btn-filled">{{ L "tpl.edit" }}</a>
+        {{ template "audit-history-link" dict "entity_type" "client" "entity_id" .client.ID "user_role" .user_role "is_admin" .isAdmin }}
         <a href="/dashboard/clients" class="btn btn-outlined">{{ L "tpl.back" }}</a>
     </div>
 </div>

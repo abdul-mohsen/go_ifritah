@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"afrita/config"
+	"afrita/models"
 )
 
 // Render executes a cached template by name, automatically injecting common
@@ -31,6 +32,10 @@ func Render(w http.ResponseWriter, r *http.Request, name string, data map[string
 	}
 	if _, exists := data["user_role"]; !exists {
 		data["user_role"] = GetUserRole(r)
+	}
+	if _, exists := data["isAdmin"]; !exists {
+		role, _ := data["user_role"].(string)
+		data["isAdmin"] = role == string(models.RoleAdmin)
 	}
 	if _, exists := data["csrf_token"]; !exists {
 		if c, err := r.Cookie("csrf_token"); err == nil {

@@ -1,8 +1,11 @@
 package models
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -42,15 +45,20 @@ const (
 
 // User represents a system user with RBAC
 type User struct {
-	ID          int          `json:"id"`
-	Username    string       `json:"username"`
-	Email       string       `json:"email"`
-	Role        Role         `json:"role"`
-	ManagerID   *int         `json:"manager_id,omitempty"`
-	Permissions []Permission `json:"permissions"`
-	Active      bool         `json:"active"`
-	CreatedAt   time.Time    `json:"created_at"`
-	LastLogin   *time.Time   `json:"last_login,omitempty"`
+	ID            int          `json:"id"`
+	Username      string       `json:"username"`
+	Email         string       `json:"email"`
+	Role          Role         `json:"role"`
+	ManagerID     *int         `json:"manager_id,omitempty"`
+	Permissions   []Permission `json:"permissions"`
+	Active        bool         `json:"active"`
+	CreatedAt     time.Time    `json:"created_at"`
+	UpdatedAt     string       `json:"updated_at,omitempty"`
+	CreatedBy     *int         `json:"created_by,omitempty"`
+	UpdatedBy     *int         `json:"updated_by,omitempty"`
+	CreatedByName string       `json:"created_by_name,omitempty"`
+	UpdatedByName string       `json:"updated_by_name,omitempty"`
+	LastLogin     *time.Time   `json:"last_login,omitempty"`
 }
 
 // Permission defines access control for a resource
@@ -86,6 +94,12 @@ type CashVoucher struct {
 	BankAccount          string  `json:"bank_account"`
 	TransactionReference string  `json:"transaction_reference"`
 	StoreID              int     `json:"store_id"`
+	CreatedBy            *int    `json:"created_by,omitempty"`
+	UpdatedBy            *int    `json:"updated_by,omitempty"`
+	CreatedByName        string  `json:"created_by_name,omitempty"`
+	UpdatedByName        string  `json:"updated_by_name,omitempty"`
+	CreatedAt            string  `json:"created_at,omitempty"`
+	UpdatedAt            string  `json:"updated_at,omitempty"`
 }
 
 // CashVoucherPayload represents the payload for creating/updating cash vouchers
@@ -94,18 +108,18 @@ type CashVoucherPayload struct {
 	EffectiveDate        string `json:"effective_date"`
 	Amount               string `json:"amount"`
 	PaymentMethod        string `json:"payment_method"`
-	RecipientType        string  `json:"recipient_type"`
-	RecipientID          int     `json:"recipient_id,omitempty"`
-	RecipientName        string  `json:"recipient_name"`
-	ReferenceType        string  `json:"reference_type,omitempty"`
-	ReferenceID          int     `json:"reference_id,omitempty"`
-	Description          string  `json:"description,omitempty"`
-	Note                 string  `json:"note,omitempty"`
-	BankName             string  `json:"bank_name,omitempty"`
-	BankAccount          string  `json:"bank_account,omitempty"`
-	TransactionReference string  `json:"transaction_reference,omitempty"`
-	StoreID              int     `json:"store_id"`
-	BranchID             int     `json:"branch_id"`
+	RecipientType        string `json:"recipient_type"`
+	RecipientID          int    `json:"recipient_id,omitempty"`
+	RecipientName        string `json:"recipient_name"`
+	ReferenceType        string `json:"reference_type,omitempty"`
+	ReferenceID          int    `json:"reference_id,omitempty"`
+	Description          string `json:"description,omitempty"`
+	Note                 string `json:"note,omitempty"`
+	BankName             string `json:"bank_name,omitempty"`
+	BankAccount          string `json:"bank_account,omitempty"`
+	TransactionReference string `json:"transaction_reference,omitempty"`
+	StoreID              int    `json:"store_id"`
+	BranchID             int    `json:"branch_id"`
 }
 
 // Invoice represents the invoice/bill structure from the API
@@ -127,6 +141,13 @@ type Invoice struct {
 	VAT            float64     `json:"vat"`
 	Type           bool        `json:"type"`
 	CreditState    int         `json:"credit_state"`
+	CreditNoteID   int         `json:"credit_note_id,omitempty"`
+	CreatedBy      *int        `json:"created_by,omitempty"`
+	UpdatedBy      *int        `json:"updated_by,omitempty"`
+	CreatedByName  string      `json:"created_by_name,omitempty"`
+	UpdatedByName  string      `json:"updated_by_name,omitempty"`
+	CreatedAt      string      `json:"created_at,omitempty"`
+	UpdatedAt      string      `json:"updated_at,omitempty"`
 }
 
 // InvoiceDisplay represents formatted invoice data for display
@@ -146,16 +167,22 @@ type InvoiceDisplay struct {
 
 // Product represents a product/part
 type Product struct {
-	ID          int    `json:"id"`
-	PartName    string `json:"part_name"`
-	Name        string `json:"name"`
-	Price       string `json:"price"`
-	Quantity    string `json:"quantity"`
-	PartID      int    `json:"article_id"`
-	StoreID     int    `json:"store_id"`
-	CostPrice   string `json:"cost_price"`
-	ShelfNumber string `json:"shelf_number"`
-	MinStock    string `json:"min_stock"`
+	ID            int    `json:"id"`
+	PartName      string `json:"part_name"`
+	Name          string `json:"name"`
+	Price         string `json:"price"`
+	Quantity      string `json:"quantity"`
+	PartID        int    `json:"article_id"`
+	StoreID       int    `json:"store_id"`
+	CostPrice     string `json:"cost_price"`
+	ShelfNumber   string `json:"shelf_number"`
+	MinStock      string `json:"min_stock"`
+	CreatedBy     *int   `json:"created_by,omitempty"`
+	UpdatedBy     *int   `json:"updated_by,omitempty"`
+	CreatedByName string `json:"created_by_name,omitempty"`
+	UpdatedByName string `json:"updated_by_name,omitempty"`
+	CreatedAt     string `json:"created_at,omitempty"`
+	UpdatedAt     string `json:"updated_at,omitempty"`
 }
 
 // ProductPayload represents the payload for creating/updating products
@@ -183,6 +210,10 @@ type Client struct {
 	IsPostPaid             bool   `json:"is_post_paid"`
 	PaymentTermsDays       int    `json:"payment_terms_days"`
 	CreditLimit            int    `json:"credit_limit"`
+	CreatedBy              *int   `json:"created_by,omitempty"`
+	UpdatedBy              *int   `json:"updated_by,omitempty"`
+	CreatedByName          string `json:"created_by_name,omitempty"`
+	UpdatedByName          string `json:"updated_by_name,omitempty"`
 	CreatedAt              string `json:"created_at"`
 	UpdatedAt              string `json:"updated_at"`
 }
@@ -209,6 +240,31 @@ func parseNullableString(raw json.RawMessage) string {
 	return ""
 }
 
+// parseNullableInt decodes a JSON value that may be a plain integer,
+// a sql.NullInt64/NullInt32 object, or null.
+func parseNullableInt(raw json.RawMessage) *int {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	var n int
+	if err := json.Unmarshal(raw, &n); err == nil {
+		return &n
+	}
+	var ni struct {
+		Int64 int64 `json:"Int64"`
+		Int32 int32 `json:"Int32"`
+		Valid bool  `json:"Valid"`
+	}
+	if err := json.Unmarshal(raw, &ni); err == nil && ni.Valid {
+		val := int(ni.Int64)
+		if val == 0 && ni.Int32 != 0 {
+			val = int(ni.Int32)
+		}
+		return &val
+	}
+	return nil
+}
+
 // UnmarshalJSON handles both plain JSON fields and sql.NullString format
 // that the backend returns for nullable columns.
 func (c *Client) UnmarshalJSON(data []byte) error {
@@ -228,6 +284,10 @@ func (c *Client) UnmarshalJSON(data []byte) error {
 		IsPostPaid             interface{}     `json:"is_post_paid"`
 		PaymentTermsDays       interface{}     `json:"payment_terms_days"`
 		CreditLimit            interface{}     `json:"credit_limit"`
+		CreatedBy              json.RawMessage `json:"created_by"`
+		UpdatedBy              json.RawMessage `json:"updated_by"`
+		CreatedByName          json.RawMessage `json:"created_by_name"`
+		UpdatedByName          json.RawMessage `json:"updated_by_name"`
 		CreatedAt              json.RawMessage `json:"created_at"`
 		UpdatedAt              json.RawMessage `json:"updated_at"`
 	}
@@ -256,6 +316,10 @@ func (c *Client) UnmarshalJSON(data []byte) error {
 	c.Number = parseNullableString(raw.Number)
 	c.CR = parseNullableString(raw.CR)
 	c.BankAccount = parseNullableString(raw.BankAccount)
+	c.CreatedBy = parseNullableInt(raw.CreatedBy)
+	c.UpdatedBy = parseNullableInt(raw.UpdatedBy)
+	c.CreatedByName = parseNullableString(raw.CreatedByName)
+	c.UpdatedByName = parseNullableString(raw.UpdatedByName)
 	c.CreatedAt = parseNullableString(raw.CreatedAt)
 	c.UpdatedAt = parseNullableString(raw.UpdatedAt)
 	// Numeric fields
@@ -290,6 +354,10 @@ type Supplier struct {
 	IsPostPaid             bool   `json:"is_post_paid"`
 	PaymentTermsDays       int    `json:"payment_terms_days"`
 	CreditLimit            int    `json:"credit_limit"`
+	CreatedBy              *int   `json:"created_by,omitempty"`
+	UpdatedBy              *int   `json:"updated_by,omitempty"`
+	CreatedByName          string `json:"created_by_name,omitempty"`
+	UpdatedByName          string `json:"updated_by_name,omitempty"`
 	CreatedAt              string `json:"created_at"`
 	UpdatedAt              string `json:"updated_at"`
 }
@@ -310,19 +378,31 @@ type Store struct {
 	AdditionalNumber string `json:"additional_number,omitempty"`
 	UnitNumber       string `json:"unit_number,omitempty"`
 	Country          string `json:"country,omitempty"`
+	CreatedBy        *int   `json:"created_by,omitempty"`
+	UpdatedBy        *int   `json:"updated_by,omitempty"`
+	CreatedByName    string `json:"created_by_name,omitempty"`
+	UpdatedByName    string `json:"updated_by_name,omitempty"`
+	CreatedAt        string `json:"created_at,omitempty"`
+	UpdatedAt        string `json:"updated_at,omitempty"`
 }
 
 // Branch represents a business branch
 type Branch struct {
-	ID          int    `json:"id"`
-	Name        string `json:"name"`
-	Address     string `json:"address"`
-	Phone       string `json:"phone"`
-	ManagerName string `json:"manager_name"`
-	ManagerID   *int   `json:"manager_id,omitempty"`
-	IsActive    bool   `json:"is_active"`
-	StoreCount  int    `json:"store_count"`
-	Stores      []Store `json:"stores,omitempty"`
+	ID            int     `json:"id"`
+	Name          string  `json:"name"`
+	Address       string  `json:"address"`
+	Phone         string  `json:"phone"`
+	ManagerName   string  `json:"manager_name"`
+	ManagerID     *int    `json:"manager_id,omitempty"`
+	IsActive      bool    `json:"is_active"`
+	StoreCount    int     `json:"store_count"`
+	Stores        []Store `json:"stores,omitempty"`
+	CreatedBy     *int    `json:"created_by,omitempty"`
+	UpdatedBy     *int    `json:"updated_by,omitempty"`
+	CreatedByName string  `json:"created_by_name,omitempty"`
+	UpdatedByName string  `json:"updated_by_name,omitempty"`
+	CreatedAt     string  `json:"created_at,omitempty"`
+	UpdatedAt     string  `json:"updated_at,omitempty"`
 }
 
 // Order represents a customer order
@@ -332,6 +412,11 @@ type Order struct {
 	Total          float64   `json:"total"`
 	Status         string    `json:"status"`
 	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      string    `json:"updated_at,omitempty"`
+	CreatedBy      *int      `json:"created_by,omitempty"`
+	UpdatedBy      *int      `json:"updated_by,omitempty"`
+	CreatedByName  string    `json:"created_by_name,omitempty"`
+	UpdatedByName  string    `json:"updated_by_name,omitempty"`
 	SequenceNumber string    `json:"sequence_number"`
 }
 
@@ -483,14 +568,14 @@ type BillProductItem struct {
 // BillManualItem represents a manual (text-based) product in a bill payload.
 // Backend requires "product_id": null, "name" (string), "price" (string), "quantity" (string).
 type BillManualItem struct {
-	ProductID  *int   `json:"product_id"`
-	PartName   string `json:"name"`
-	PartNumber string `json:"part_name,omitempty"`
-	Price      string `json:"price"`
-	Quantity   string `json:"quantity"`
-	CostPrice  string `json:"cost_price,omitempty"`
+	ProductID   *int   `json:"product_id"`
+	PartName    string `json:"name"`
+	PartNumber  string `json:"part_name,omitempty"`
+	Price       string `json:"price"`
+	Quantity    string `json:"quantity"`
+	CostPrice   string `json:"cost_price,omitempty"`
 	ShelfNumber string `json:"shelf_number,omitempty"`
-	Discount   string `json:"discount,omitempty"`
+	Discount    string `json:"discount,omitempty"`
 }
 
 // BillPayload represents the payload for creating/updating bills.
@@ -556,6 +641,11 @@ type PurchaseBill struct {
 	Discount               float64   `json:"discount"`
 	PaymentDate            time.Time `json:"payment_date"`
 	CreatedAt              time.Time `json:"created_at"`
+	UpdatedAt              string    `json:"updated_at,omitempty"`
+	CreatedBy              *int      `json:"created_by,omitempty"`
+	UpdatedBy              *int      `json:"updated_by,omitempty"`
+	CreatedByName          string    `json:"created_by_name,omitempty"`
+	UpdatedByName          string    `json:"updated_by_name,omitempty"`
 }
 
 // PurchaseBillDisplay represents formatted purchase bill for display
@@ -599,6 +689,211 @@ type CreditNote struct {
 	Amount         float64   `json:"amount"`
 	Reason         string    `json:"reason"`
 	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      string    `json:"updated_at,omitempty"`
+	CreatedBy      *int      `json:"created_by,omitempty"`
+	UpdatedBy      *int      `json:"updated_by,omitempty"`
+	CreatedByName  string    `json:"created_by_name,omitempty"`
+	UpdatedByName  string    `json:"updated_by_name,omitempty"`
+}
+
+// ============================================================================
+// Audit Logs
+// ============================================================================
+
+// AuditLogEntry represents a single audit trail record returned by
+// GET /api/v2/audit-logs.
+type AuditLogEntry struct {
+	ID            int64           `json:"id"`
+	OccurredAt    string          `json:"occurred_at"`
+	ActorUserID   *int            `json:"actor_user_id,omitempty"`
+	ActorUsername string          `json:"actor_username,omitempty"`
+	ActorRole     string          `json:"actor_role,omitempty"`
+	BranchID      *int            `json:"branch_id,omitempty"`
+	StoreID       *int            `json:"store_id,omitempty"`
+	PosID         string          `json:"pos_id,omitempty"`
+	EntityType    string          `json:"entity_type"`
+	EntityID      string          `json:"entity_id"`
+	Action        string          `json:"action"`
+	OldValues     json.RawMessage `json:"old_values,omitempty"`
+	NewValues     json.RawMessage `json:"new_values,omitempty"`
+	ChangedFields []string        `json:"changed_fields,omitempty"`
+	Reason        string          `json:"reason,omitempty"`
+	RequestID     string          `json:"request_id,omitempty"`
+	TraceID       string          `json:"trace_id,omitempty"`
+}
+
+// AuditLogListResponse mirrors the keyset-paginated envelope returned by
+// GET /api/v2/audit-logs.
+type AuditLogListResponse struct {
+	Items        []AuditLogEntry `json:"items"`
+	HasMore      bool            `json:"has_more"`
+	NextBeforeID int64           `json:"next_before_id,omitempty"`
+}
+
+// HasOldValues reports whether OldValues contains a non-null JSON payload.
+func (e AuditLogEntry) HasOldValues() bool {
+	return hasAuditJSONPayload(e.OldValues)
+}
+
+// HasNewValues reports whether NewValues contains a non-null JSON payload.
+func (e AuditLogEntry) HasNewValues() bool {
+	return hasAuditJSONPayload(e.NewValues)
+}
+
+// HasDiff reports whether either OldValues or NewValues is present.
+func (e AuditLogEntry) HasDiff() bool {
+	return e.HasOldValues() || e.HasNewValues()
+}
+
+// FormattedOldValues returns a pretty-printed plain-text representation of
+// OldValues suitable for safe auto-escaped rendering inside html/template.
+func (e AuditLogEntry) FormattedOldValues() string {
+	return prettyAuditJSON(e.OldValues)
+}
+
+// FormattedNewValues returns a pretty-printed plain-text representation of
+// NewValues suitable for safe auto-escaped rendering inside html/template.
+func (e AuditLogEntry) FormattedNewValues() string {
+	return prettyAuditJSON(e.NewValues)
+}
+
+// ShortTraceID returns a compact trace identifier for table display.
+func (e AuditLogEntry) ShortTraceID() string {
+	id := strings.TrimSpace(e.TraceID)
+	if len(id) <= 12 {
+		return id
+	}
+	return id[:12] + "…"
+}
+
+// FormattedOccurredAt formats RFC3339 timestamps into a compact readable string.
+func (e AuditLogEntry) FormattedOccurredAt() string {
+	raw := strings.TrimSpace(e.OccurredAt)
+	if raw == "" {
+		return ""
+	}
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
+		if t, err := time.Parse(layout, raw); err == nil {
+			return t.Format("2006-01-02 15:04:05")
+		}
+	}
+	return raw
+}
+
+// TargetURL returns a relative dashboard detail URL when the entry points to a
+// routable ERP entity with a safe identifier, or "" otherwise.
+func (e AuditLogEntry) TargetURL() string {
+	entityType := strings.ToLower(strings.TrimSpace(e.EntityType))
+	if entityType == "credit_note" {
+		if billID := extractPositiveBillID(e.NewValues); billID != "" {
+			return "/credit_bill/" + billID
+		}
+		if billID := extractPositiveBillID(e.OldValues); billID != "" {
+			return "/credit_bill/" + billID
+		}
+		return ""
+	}
+
+	id := strings.TrimSpace(e.EntityID)
+	if !isSafeAuditEntityID(id) {
+		return ""
+	}
+	switch entityType {
+	case "bill":
+		return "/bill/" + id
+	case "purchase_bill":
+		return "/dashboard/purchase-bills/" + id
+	case "cash_voucher":
+		return "/dashboard/cash-vouchers/" + id
+	case "product":
+		return "/dashboard/products/" + id
+	case "client":
+		return "/dashboard/clients/" + id
+	case "supplier":
+		return "/dashboard/suppliers/" + id
+	case "order":
+		return "/dashboard/orders/" + id
+	case "branch":
+		return "/dashboard/branches/" + id
+	case "store":
+		return "/dashboard/stores/" + id
+	default:
+		return ""
+	}
+}
+
+func extractPositiveBillID(raw json.RawMessage) string {
+	if !hasAuditJSONPayload(raw) {
+		return ""
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return ""
+	}
+	val, ok := obj["bill_id"]
+	if !ok {
+		return ""
+	}
+	if n := parseNullableInt(val); n != nil && *n > 0 {
+		return strconv.Itoa(*n)
+	}
+	if s := strings.TrimSpace(parseNullableString(val)); s != "" {
+		if n, err := strconv.Atoi(s); err == nil && n > 0 {
+			return strconv.Itoa(n)
+		}
+	}
+	return ""
+}
+
+// ActionBadgeClass returns a semantic badge class matching the action verb.
+func (e AuditLogEntry) ActionBadgeClass() string {
+	act := strings.ToLower(strings.TrimSpace(e.Action))
+	switch act {
+	case "create", "created", "insert", "add":
+		return "bg-green-100 text-green-800"
+	case "update", "updated", "edit", "patch", "adjust":
+		return "bg-blue-100 text-blue-800"
+	case "delete", "deleted", "remove", "void", "canceled", "reject":
+		return "bg-red-100 text-red-800"
+	case "finalize", "submit", "approve", "approved", "post", "posted", "onboard":
+		return "bg-amber-100 text-amber-800"
+	default:
+		if strings.HasPrefix(act, "cancel") {
+			return "bg-red-100 text-red-800"
+		}
+		return "bg-gray-100 text-gray-800"
+	}
+}
+
+func hasAuditJSONPayload(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null"))
+}
+
+func prettyAuditJSON(raw json.RawMessage) string {
+	if !hasAuditJSONPayload(raw) {
+		return ""
+	}
+	trimmed := bytes.TrimSpace(raw)
+	var buf bytes.Buffer
+	if err := json.Indent(&buf, trimmed, "", "  "); err == nil {
+		return buf.String()
+	}
+	return string(trimmed)
+}
+
+func isSafeAuditEntityID(id string) bool {
+	if id == "" || len(id) > 64 {
+		return false
+	}
+	for _, r := range id {
+		isDigit := r >= '0' && r <= '9'
+		isLetter := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')
+		if !isDigit && !isLetter && r != '-' && r != '_' {
+			return false
+		}
+	}
+	return true
 }
 
 // ============================================================================
@@ -607,23 +902,23 @@ type CreditNote struct {
 
 // SupplierBillSummary holds aggregated stats for a supplier's bills
 type SupplierBillSummary struct {
-	BillCount        int     `json:"bill_count"`
-	TotalSpent       float64 `json:"total_spent"`
-	TotalBeforeVAT   float64 `json:"total_before_vat"`
-	TotalVAT         float64 `json:"total_vat"`
-	UnpaidTotal      float64 `json:"unpaid_total"`
-	PaidTotal        float64 `json:"paid_total"`
-	ReceivedCount    int     `json:"received_count"`
-	AvgBill          float64 `json:"avg_bill"`
-	TotalDiscount    float64 `json:"total_discount"`
-	CreditUtilPct    float64 `json:"credit_utilization"`
-	TotalPayments    float64 `json:"total_payments"`    // sum of cash voucher payments
-	PaymentCount     int     `json:"payment_count"`     // number of payments
-	ClosingBalance   float64 `json:"closing_balance"`   // unpaid after payments
-	OpeningBalance   float64 `json:"opening_balance"`   // balance before date range
-	OverdueAmount    float64 `json:"overdue_amount"`    // bills past due date
-	OverdueCount     int     `json:"overdue_count"`     // number of overdue bills
-	AvgPaymentDays   float64 `json:"avg_payment_days"`  // average days to pay
+	BillCount      int     `json:"bill_count"`
+	TotalSpent     float64 `json:"total_spent"`
+	TotalBeforeVAT float64 `json:"total_before_vat"`
+	TotalVAT       float64 `json:"total_vat"`
+	UnpaidTotal    float64 `json:"unpaid_total"`
+	PaidTotal      float64 `json:"paid_total"`
+	ReceivedCount  int     `json:"received_count"`
+	AvgBill        float64 `json:"avg_bill"`
+	TotalDiscount  float64 `json:"total_discount"`
+	CreditUtilPct  float64 `json:"credit_utilization"`
+	TotalPayments  float64 `json:"total_payments"`   // sum of cash voucher payments
+	PaymentCount   int     `json:"payment_count"`    // number of payments
+	ClosingBalance float64 `json:"closing_balance"`  // unpaid after payments
+	OpeningBalance float64 `json:"opening_balance"`  // balance before date range
+	OverdueAmount  float64 `json:"overdue_amount"`   // bills past due date
+	OverdueCount   int     `json:"overdue_count"`    // number of overdue bills
+	AvgPaymentDays float64 `json:"avg_payment_days"` // average days to pay
 }
 
 // SupplierReportBill represents a single bill row in the supplier report
@@ -659,14 +954,14 @@ type SupplierTopItem struct {
 // LedgerEntry represents a single line in the account statement (كشف حساب)
 type LedgerEntry struct {
 	Date        string  `json:"date"`
-	Type        string  `json:"type"`         // "bill", "payment", "opening"
-	SystemID    int     `json:"system_id"`    // our internal id (bill.id / voucher.id)
-	SupplierNo  string  `json:"supplier_no"`  // supplier_sequence_number for bills
+	Type        string  `json:"type"`        // "bill", "payment", "opening"
+	SystemID    int     `json:"system_id"`   // our internal id (bill.id / voucher.id)
+	SupplierNo  string  `json:"supplier_no"` // supplier_sequence_number for bills
 	Reference   string  `json:"reference"`
 	Description string  `json:"description"`
-	Debit       float64 `json:"debit"`        // bills increase debt
-	Credit      float64 `json:"credit"`       // payments reduce debt
-	Balance     float64 `json:"balance"`      // running balance
+	Debit       float64 `json:"debit"`   // bills increase debt
+	Credit      float64 `json:"credit"`  // payments reduce debt
+	Balance     float64 `json:"balance"` // running balance
 	LinkURL     string  `json:"link_url"`
 }
 
@@ -694,16 +989,16 @@ type MonthlySpend struct {
 // SupplierReportPageData is the template data for the supplier report page
 type SupplierReportPageData struct {
 	PageData
-	Supplier              Supplier                 `json:"supplier"`
-	Summary               SupplierBillSummary      `json:"summary"`
-	Bills                 []SupplierReportBill     `json:"bills"`
-	TopItems              []SupplierTopItem        `json:"top_items"`
-	Ledger                []LedgerEntry            `json:"ledger"`
-	Aging                 []AgingBucket            `json:"aging"`
-	PaymentMethods        []PaymentMethodBreakdown `json:"payment_methods"`
-	MonthlySpending       []MonthlySpend           `json:"monthly_spending"`
-	DateFrom              string                   `json:"date_from"`
-	DateTo                string                   `json:"date_to"`
+	Supplier        Supplier                 `json:"supplier"`
+	Summary         SupplierBillSummary      `json:"summary"`
+	Bills           []SupplierReportBill     `json:"bills"`
+	TopItems        []SupplierTopItem        `json:"top_items"`
+	Ledger          []LedgerEntry            `json:"ledger"`
+	Aging           []AgingBucket            `json:"aging"`
+	PaymentMethods  []PaymentMethodBreakdown `json:"payment_methods"`
+	MonthlySpending []MonthlySpend           `json:"monthly_spending"`
+	DateFrom        string                   `json:"date_from"`
+	DateTo          string                   `json:"date_to"`
 }
 
 // ============================================================================

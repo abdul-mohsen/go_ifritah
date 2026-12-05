@@ -1,0 +1,54 @@
+{{/*
+audit-metadata — Subtle metadata strip showing Created by / Last edited by / Updated at.
+Graceful no-op when none of CreatedByName, UpdatedByName, CreatedBy, UpdatedBy, or UpdatedAt are present.
+
+Usage:
+{{ template "audit-metadata" dict "entity" .invoice }}
+*/}}
+{{ define "audit-metadata" }}
+{{ $m := auditMeta .entity }}
+{{ if $m.HasMeta }}
+<div data-audit-metadata-strip="true"
+     class="mt-4 pt-3 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs"
+     style="border-top: 1px solid var(--md-sys-color-outline-variant); color: var(--md-sys-color-on-surface-variant)">
+    {{ if $m.CreatedByDisplay }}
+    <span class="inline-flex items-center gap-1.5">
+        <span class="font-medium">{{ L "common.created_by" }}:</span>
+        <span class="font-semibold" style="color: var(--md-sys-color-on-surface)">{{ $m.CreatedByDisplay }}</span>
+    </span>
+    {{ end }}
+    {{ if $m.UpdatedByDisplay }}
+    <span class="inline-flex items-center gap-1.5">
+        <span class="font-medium">{{ L "common.last_edited_by" }}:</span>
+        <span class="font-semibold" style="color: var(--md-sys-color-on-surface)">{{ $m.UpdatedByDisplay }}</span>
+    </span>
+    {{ end }}
+    {{ if $m.UpdatedAt }}
+    <span class="inline-flex items-center gap-1.5">
+        <span class="font-medium">{{ L "common.updated_at" }}:</span>
+        <span dir="ltr" class="font-mono">{{ $m.UpdatedAt }}</span>
+    </span>
+    {{ end }}
+</div>
+{{ end }}
+{{ end }}
+
+{{/*
+audit-history-link — Admin-only shortcut to /dashboard/audit-logs filtered for an entity.
+
+Usage:
+{{ template "audit-history-link" dict "entity_type" "bill" "entity_id" .invoice_id "user_role" .user_role "is_admin" .isAdmin }}
+*/}}
+{{ define "audit-history-link" }}
+{{ $idStr := printf "%v" .entity_id }}
+{{ if and (or (eq .user_role "admin") .is_admin) .entity_type (ne $idStr "") (ne $idStr "0") (ne $idStr "<nil>") }}
+<a href="/dashboard/audit-logs?entity_type={{ .entity_type }}&amp;entity_id={{ $idStr }}"
+   data-role="admin"
+   class="btn btn-outlined btn-sm inline-flex items-center gap-1.5">
+    <svg aria-hidden="true" class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+    </svg>
+    <span>{{ L "audit.view_history" }}</span>
+</a>
+{{ end }}
+{{ end }}

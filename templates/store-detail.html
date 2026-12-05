@@ -70,8 +70,11 @@
     </div>
     {{ end }}
 
+    {{ template "audit-metadata" dict "entity" .store }}
+
     <div class="detail-actions">
         <a href="{{ printf "/dashboard/stores/%d/edit" .store.ID }}" class="btn btn-success">{{ L "tpl.edit" }}</a>
+        {{ template "audit-history-link" dict "entity_type" "store" "entity_id" .store.ID "user_role" .user_role "is_admin" .isAdmin }}
         <button hx-post="{{ printf "/dashboard/stores/%d/delete" .store.ID }}"
             hx-confirm="{{ L "tpl.store.confirm_delete" }}" class="btn btn-error">{{ L "tpl.delete" }}</button>
     </div>

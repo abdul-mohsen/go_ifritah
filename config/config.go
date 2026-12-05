@@ -9,6 +9,8 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -140,6 +142,181 @@ var templateFuncs = template.FuncMap{
 	"subFloat": func(a, b interface{}) float64 {
 		return toFloat64(a) - toFloat64(b)
 	},
+	// auditMeta extracts optional CreatedBy/UpdatedBy/UpdatedAt metadata from
+	// any entity struct or map for reusable detail-page rendering.
+	"auditMeta": extractAuditMeta,
+}
+
+// AuditMetaView holds normalized display metadata for the reusable detail-page
+// "Created by / Last edited by" strip.
+type AuditMetaView struct {
+	CreatedBy        int
+	UpdatedBy        int
+	CreatedByName    string
+	UpdatedByName    string
+	CreatedByDisplay string
+	UpdatedByDisplay string
+	CreatedAt        string
+	UpdatedAt        string
+	HasMeta          bool
+}
+
+func extractAuditMeta(entity interface{}) AuditMetaView {
+	var out AuditMetaView
+	if entity == nil {
+		return out
+	}
+
+	switch m := entity.(type) {
+	case map[string]interface{}:
+		out.CreatedBy = anyToPositiveInt(firstPresent(m, "CreatedBy", "created_by"))
+		out.UpdatedBy = anyToPositiveInt(firstPresent(m, "UpdatedBy", "updated_by"))
+		out.CreatedByName = anyToCleanString(firstPresent(m, "CreatedByName", "created_by_name"))
+		out.UpdatedByName = anyToCleanString(firstPresent(m, "UpdatedByName", "updated_by_name"))
+		out.CreatedAt = formatAuditTimestamp(anyToCleanString(firstPresent(m, "CreatedAt", "created_at")))
+		out.UpdatedAt = formatAuditTimestamp(anyToCleanString(firstPresent(m, "UpdatedAt", "updated_at")))
+	default:
+		rv := reflect.ValueOf(entity)
+		for rv.Kind() == reflect.Ptr {
+			if rv.IsNil() {
+				return out
+			}
+			rv = rv.Elem()
+		}
+		if rv.Kind() == reflect.Struct {
+			out.CreatedBy = reflectFieldInt(rv, "CreatedBy")
+			out.UpdatedBy = reflectFieldInt(rv, "UpdatedBy")
+			out.CreatedByName = reflectFieldString(rv, "CreatedByName")
+			out.UpdatedByName = reflectFieldString(rv, "UpdatedByName")
+			out.CreatedAt = formatAuditTimestamp(reflectFieldString(rv, "CreatedAt"))
+			out.UpdatedAt = formatAuditTimestamp(reflectFieldString(rv, "UpdatedAt"))
+		}
+	}
+
+	if out.CreatedByName != "" {
+		out.CreatedByDisplay = out.CreatedByName
+	} else if out.CreatedBy > 0 {
+		out.CreatedByDisplay = fmt.Sprintf("#%d", out.CreatedBy)
+	}
+
+	if out.UpdatedByName != "" {
+		out.UpdatedByDisplay = out.UpdatedByName
+	} else if out.UpdatedBy > 0 {
+		out.UpdatedByDisplay = fmt.Sprintf("#%d", out.UpdatedBy)
+	}
+
+	out.HasMeta = out.CreatedByDisplay != "" || out.UpdatedByDisplay != "" || out.UpdatedAt != ""
+	return out
+}
+
+func firstPresent(m map[string]interface{}, keys ...string) interface{} {
+	for _, k := range keys {
+		if v, ok := m[k]; ok && v != nil {
+			return v
+		}
+	}
+	return nil
+}
+
+func anyToPositiveInt(v interface{}) int {
+	if v == nil {
+		return 0
+	}
+	switch n := v.(type) {
+	case int:
+		if n > 0 {
+			return n
+		}
+	case *int:
+		if n != nil && *n > 0 {
+			return *n
+		}
+	case int64:
+		if n > 0 {
+			return int(n)
+		}
+	case *int64:
+		if n != nil && *n > 0 {
+			return int(*n)
+		}
+	case float64:
+		if n > 0 {
+			return int(n)
+		}
+	case string:
+		if parsed, err := strconv.Atoi(strings.TrimSpace(n)); err == nil && parsed > 0 {
+			return parsed
+		}
+	case map[string]interface{}:
+		if valid, ok := n["Valid"].(bool); ok && valid {
+			if iv := anyToPositiveInt(n["Int64"]); iv > 0 {
+				return iv
+			}
+			return anyToPositiveInt(n["Int32"])
+		}
+	}
+	return 0
+}
+
+func anyToCleanString(v interface{}) string {
+	if v == nil {
+		return ""
+	}
+	switch s := v.(type) {
+	case string:
+		return strings.TrimSpace(s)
+	case *string:
+		if s != nil {
+			return strings.TrimSpace(*s)
+		}
+	case time.Time:
+		if !s.IsZero() {
+			return s.Format(time.RFC3339)
+		}
+	case *time.Time:
+		if s != nil && !s.IsZero() {
+			return s.Format(time.RFC3339)
+		}
+	case map[string]interface{}:
+		if valid, ok := s["Valid"].(bool); ok && valid {
+			if str, ok := s["String"].(string); ok {
+				return strings.TrimSpace(str)
+			}
+			if str, ok := s["Time"].(string); ok {
+				return strings.TrimSpace(str)
+			}
+		}
+	}
+	return ""
+}
+
+func reflectFieldInt(rv reflect.Value, name string) int {
+	f := rv.FieldByName(name)
+	if !f.IsValid() || !f.CanInterface() {
+		return 0
+	}
+	return anyToPositiveInt(f.Interface())
+}
+
+func reflectFieldString(rv reflect.Value, name string) string {
+	f := rv.FieldByName(name)
+	if !f.IsValid() || !f.CanInterface() {
+		return ""
+	}
+	return anyToCleanString(f.Interface())
+}
+
+func formatAuditTimestamp(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
+		if t, err := time.Parse(layout, raw); err == nil {
+			return t.Format("2006-01-02 15:04")
+		}
+	}
+	return raw
 }
 
 // toFloat64 converts any numeric type to float64 for template math operations.
@@ -468,6 +645,7 @@ func LoadTemplates() {
 		"edit-client":           filepath.Join(BaseDir, "templates/edit-client.html"),
 		"orders":                filepath.Join(BaseDir, "templates/orders.html"),
 		"add-order":             filepath.Join(BaseDir, "templates/add-order.html"),
+		"order-detail":          filepath.Join(BaseDir, "templates/order-detail.html"),
 		"edit-order":            filepath.Join(BaseDir, "templates/edit-order.html"),
 		"branches":              filepath.Join(BaseDir, "templates/branches.html"),
 		"add-branch":            filepath.Join(BaseDir, "templates/add-branch.html"),
@@ -499,6 +677,7 @@ func LoadTemplates() {
 		"stock-adjustments":     filepath.Join(BaseDir, "templates/stock-adjustments.html"),
 		"notifications":         filepath.Join(BaseDir, "templates/notifications.html"),
 		"zatca-monitor":         filepath.Join(BaseDir, "templates/zatca-monitor.html"),
+		"audit-logs":            filepath.Join(BaseDir, "templates/audit-logs.html"),
 	}
 
 	for name, page := range layoutPages {

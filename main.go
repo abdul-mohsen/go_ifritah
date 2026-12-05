@@ -208,6 +208,10 @@ func main() {
 	// endpoints yet; tracked in the backend issue tracker). Admin only.
 	router.HandleFunc("/dashboard/zatca-monitor", adminOnly(handlers.HandleZatcaMonitor)).Methods("GET")
 
+	// Audit Logs routes — Admin only
+	router.HandleFunc("/dashboard/audit-logs", adminOnly(handlers.HandleAuditLogs)).Methods("GET")
+	router.HandleFunc("/api/audit-logs", adminOnly(handlers.HandleAuditLogsAPI)).Methods("GET")
+
 	// Notification routes
 	router.HandleFunc("/dashboard/notifications", handlers.HandleNotifications).Methods("GET")
 	router.HandleFunc("/api/notifications/{id}/read", handlers.HandleMarkNotificationRead).Methods("POST")

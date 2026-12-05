@@ -24,7 +24,7 @@ func TestAllTemplatesParse(t *testing.T) {
 		"invoice-detail", "edit-invoice", "credit-invoice-detail",
 		"products", "add-product", "product-detail", "edit-product",
 		"clients", "add-client", "client-detail", "edit-client",
-		"orders", "add-order", "edit-order",
+		"orders", "add-order", "order-detail", "edit-order",
 		"branches", "add-branch", "branch-detail", "edit-branch",
 		"stores", "add-store", "store-detail", "edit-store",
 		"suppliers", "add-supplier", "supplier-detail", "edit-supplier",
@@ -33,7 +33,7 @@ func TestAllTemplatesParse(t *testing.T) {
 		"settings", "parts-search", "cars-search", "import-bills",
 		"cash-vouchers", "add-cash-voucher", "cash-voucher-detail", "edit-cash-voucher",
 		"stock-adjustments", "notifications", "supplier-report", "supplier-statement",
-		"zatca-monitor",
+		"zatca-monitor", "audit-logs",
 		// Standalone pages
 		"login", "register", "forgot-password",
 		"invoice-preview", "invoice-print", "error-page",
@@ -172,6 +172,19 @@ func TestAllTemplatesExecute(t *testing.T) {
 			"ID":   0,
 			"Name": "",
 		},
+
+		// Order specific
+		"order": map[string]interface{}{
+			"ID":             0,
+			"SequenceNumber": "",
+			"CustomerName":   "",
+			"ClientName":     "",
+			"StoreName":      "",
+			"Total":          0.0,
+			"Note":           "",
+			"Items":          []interface{}{},
+		},
+		"status_ar": "",
 
 		// User specific
 		"user": map[string]interface{}{

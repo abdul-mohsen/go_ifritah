@@ -97,10 +97,23 @@ func HandleBranchDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	branch, found := findBranchByID(r.Context(), token, id)
+	var branch models.Branch
+	found := false
+	if idInt, err := strconv.Atoi(id); err == nil && idInt > 0 {
+		if b, err := helpers.FetchBranchByIDContext(r.Context(), token, idInt); err == nil && b.ID > 0 {
+			branch = b
+			found = true
+		}
+	}
+	if !found {
+		branch, found = findBranchByID(r.Context(), token, id)
+	}
 	if !found {
 		helpers.WriteErrorResponse(w, http.StatusNotFound, nil, "الفرع غير موجود")
 		return
+	}
+	if branch.StoreCount == 0 && len(branch.Stores) > 0 {
+		branch.StoreCount = len(branch.Stores)
 	}
 
 	linkedStore, hasStore := helpers.FetchBranchLinkedStoreContext(r.Context(), token, branch.ID)

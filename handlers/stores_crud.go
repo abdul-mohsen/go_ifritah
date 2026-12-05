@@ -101,7 +101,17 @@ func HandleStoreDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	store, found := findStoreByID(r.Context(), token, id)
+	var store models.Store
+	found := false
+	if idInt, err := strconv.Atoi(id); err == nil && idInt > 0 {
+		if s, err := helpers.FetchStoreByIDContext(r.Context(), token, idInt); err == nil && s.ID > 0 {
+			store = s
+			found = true
+		}
+	}
+	if !found {
+		store, found = findStoreByID(r.Context(), token, id)
+	}
 	if !found {
 		store = models.Store{ID: helpers.ParseIntValue(id), Name: "مخزن #" + id}
 	}
